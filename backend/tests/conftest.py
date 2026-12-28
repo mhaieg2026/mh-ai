@@ -15,6 +15,9 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="mh-ai-tests-"))
 os.environ["DATABASE_URL"] = f"sqlite:///{(_TMP / 'tests.db').as_posix()}"
 os.environ.setdefault("APP_ENV", "test")
+# Run agent tasks inside the request: SQLite has a single writer, so a
+# background thread and a request would collide even though Postgres would not.
+os.environ.setdefault("MH_TASKS_INLINE", "1")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

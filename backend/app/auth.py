@@ -98,6 +98,30 @@ def create_user_and_session(
     return user, token
 
 
+def user_for_token(db: OrmSession, token: str) -> User | None:
+    """The live user behind a bearer token, or None.
+
+    One implementation for both callers: the Authorization header everywhere, and
+    the event stream, whose browser client cannot send headers at all.
+    """
+    if not token:
+        return None
+    now = utc_ms()
+    row = db.execute(
+        select(SessionRow).where(SessionRow.token_hash == hash_token(token))
+    ).scalar_one_or_none()
+    if row is None or row.revoked_at is not None or row.expires_at <= now:
+        return None
+
+    user = db.get(User, row.user_id)
+    if user is None or user.status != "active":
+        return None
+
+    if now - row.last_seen_at >= LAST_SEEN_GRANULARITY_MS:
+        row.last_seen_at = now
+    return user
+
+
 def get_current_user(
     authorization: str | None = Header(default=None),
     db: OrmSession = Depends(get_session),
@@ -105,23 +129,9 @@ def get_current_user(
     """Resolve the bearer token to a live user. 401 on anything else."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise _unauthorized()
-    token = authorization.split(" ", 1)[1].strip()
-    if not token:
+    user = user_for_token(db, authorization.split(" ", 1)[1].strip())
+    if user is None:
         raise _unauthorized()
-
-    now = utc_ms()
-    row = db.execute(
-        select(SessionRow).where(SessionRow.token_hash == hash_token(token))
-    ).scalar_one_or_none()
-    if row is None or row.revoked_at is not None or row.expires_at <= now:
-        raise _unauthorized()
-
-    user = db.get(User, row.user_id)
-    if user is None or user.status != "active":
-        raise _unauthorized()
-
-    if now - row.last_seen_at >= LAST_SEEN_GRANULARITY_MS:
-        row.last_seen_at = now
     return user
 
 

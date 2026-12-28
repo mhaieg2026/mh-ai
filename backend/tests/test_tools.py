@@ -220,7 +220,11 @@ def test_agent_loop_end_to_end_with_the_real_registry(tmp_path):
 
     registry = build()
     loop = AgentLoop(FakeModel(), registry, session_factory, deadline_s=30)
-    task = loop.create_task(session_factory(), user_id="usr_loop", goal="هات التاريخ")
+    db = session_factory()
+    try:
+        task = loop.create_task(db, user_id="usr_loop", goal="هات التاريخ")
+    finally:
+        db.close()
     done = loop.run(task.id)
 
     assert done.status == "done"
