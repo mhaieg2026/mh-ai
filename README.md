@@ -129,10 +129,12 @@ and no card:
 - **Images** — `GET /api/image?prompt=...` returns the picture itself (JPEG),
   ready for an `<img src>`. `POST /api/image` with
   `{"prompt": "...", "style": "ai" | "real"}` returns a link plus the provider.
-  AI pictures come from Pollinations; real photos come from Wikipedia /
-  Wikimedia Commons. An Arabic description is translated to English first,
-  because Pollinations renders English prompts far better. If the generator is
-  down or rate-limited, the same request answers with a real photo instead.
+  AI pictures come from the same free Gemini key the chat uses, then from
+  Pollinations (key-less, but its free tier allows one image every 45 seconds
+  per network, so a shared server IP often has none left). Real photos come
+  from Wikipedia / Wikimedia Commons. An Arabic description is translated to
+  English first, because the generators render English prompts far better.
+  When no generator answers, the same request returns a real photo instead.
 - **Search** — `GET /api/search?q=...&limit=8` (or `POST /api/search`) returns
   results with their source: `web` (SearXNG JSON API), `wikipedia` (article
   intro, picture and link) and `duckduckgo` (instant answer). The sources run

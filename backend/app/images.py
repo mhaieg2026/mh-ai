@@ -1,10 +1,13 @@
 """Images for MH AI: free AI generation, plus real photos when asked.
 
-Both providers are free and need no key, so nothing here can bill anyone:
+Three providers, none of them paid, in this order:
 
-* AI images   - Pollinations (image.pollinations.ai). No account, no key, no card.
-* Real photos - Wikipedia / Wikimedia Commons: the lead picture of the best
-                matching article, or the best matching Commons file.
+* Gemini image - the same free API key the chat already uses, when it can make
+                 pictures (best quality and it works from the server).
+* Pollinations - key-less, but its free tier allows one image every 45 seconds
+                 per network, and a shared server IP often has none left.
+* Real photos  - Wikipedia / Wikimedia Commons: the lead picture of the best
+                 matching article, or the best matching Commons file.
 
 The app asks for an image with `GET /api/image?...` and gets the bytes back
 straight away, or posts to `POST /api/image` and gets a link it can show.
@@ -14,8 +17,10 @@ Every failure comes back as a short Egyptian-Arabic message the app can print.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import logging
+import time
 import re
 import urllib.parse
 from collections import OrderedDict
@@ -24,12 +29,22 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
+from .config import settings
+
 log = logging.getLogger("mh_ai.images")
 
 router = APIRouter()
 
 POLLINATIONS_URL = "https://image.pollinations.ai/prompt/{prompt}"
 POLLINATIONS_MODEL = "flux"
+POLLINATIONS_MIN_GAP = 45          # free tier: one image every 45s per network
+
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_MODELS = (
+    "gemini-2.5-flash-image",
+    "gemini-2.5-flash-image-preview",
+    "gemini-3.1-flash-image",
+)
 UA = "MHAI/1.0 (+https://github.com/mhaieg2026/mh-ai)"
 
 MIN_SIDE = 256
@@ -42,6 +57,12 @@ ARABIC = re.compile(r"[\u0600-\u06FF]")
 # the same prompt is instant instead of hitting the provider again.
 _CACHE: "OrderedDict[tuple, tuple[bytes, str, str, str | None]]" = OrderedDict()
 _CACHE_MAX = 24
+
+# Pollinations is rate-limited per network, so remember when it last answered
+# and skip it when the next free slot is still far away.
+_pollinations_last = 0.0
+_gemini_model: str | None = None
+_gemini_off_until = 0.0          # set when the key cannot draw, to stop retrying
 
 
 class ImageError(Exception):
@@ -59,29 +80,6 @@ def _remember(key: tuple, value: tuple[bytes, str, str, str | None]) -> None:
     _CACHE.move_to_end(key)
     while len(_CACHE) > _CACHE_MAX:
         _CACHE.popitem(last=False)
-
-
-async def _pollinations(prompt: str, width: int, height: int, seed: int) -> tuple[bytes, str, str, str]:
-    """Text -> picture. Pollinations renders the prompt and returns JPEG bytes."""
-    url = POLLINATIONS_URL.format(prompt=urllib.parse.quote(prompt, safe=""))
-    params = {
-        "width": width,
-        "height": height,
-        "model": POLLINATIONS_MODEL,
-        "nologo": "true",
-        "seed": seed,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
-            res = await client.get(url, params=params, headers={"User-Agent": UA})
-    except httpx.HTTPError as exc:
-        raise ImageError("معلش، مولد الصور مش رادّ دلوقتي. جرّب تاني بعد شوية.") from exc
-
-    ctype = res.headers.get("content-type", "")
-    if res.status_code != 200 or not ctype.startswith("image/") or len(res.content) < 2000:
-        log.warning("pollinations failed: HTTP %s %s", res.status_code, ctype)
-        raise ImageError("معلش، مقدرتش أولّد الصورة دلوقتي. جرّب تاني.")
-    return res.content, ctype, "pollinations", url
 
 
 def _wiki_lang(query: str) -> str:
@@ -198,6 +196,92 @@ async def _english_prompt(text: str) -> str:
     return text
 
 
+async def _gemini_image(prompt: str) -> tuple[bytes, str, str, str]:
+    """A picture from the same free Gemini key the chat uses."""
+    global _gemini_model, _gemini_off_until
+    if not settings.gemini_api_key:
+        raise ImageError("مفيش مفتاح صور متاح.")
+    if time.monotonic() < _gemini_off_until:
+        raise ImageError("صور Gemini متوقفة مؤقتًا.")
+
+    models = (_gemini_model,) if _gemini_model else GEMINI_MODELS
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+    }
+    headers = {"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"}
+
+    last_error = ""
+    async with httpx.AsyncClient(timeout=60) as client:
+        for model in models:
+            try:
+                res = await client.post(GEMINI_URL.format(model=model), json=payload, headers=headers)
+            except httpx.HTTPError as exc:
+                last_error = f"{model}: {exc.__class__.__name__}"
+                continue
+            if res.status_code != 200:
+                last_error = f"{model}: HTTP {res.status_code} {res.text[:160]}"
+                log.warning("gemini image failed: %s", last_error)
+                continue
+            for candidate in res.json().get("candidates", []) or []:
+                for part in (candidate.get("content", {}) or {}).get("parts", []) or []:
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if inline and inline.get("data"):
+                        try:
+                            data = base64.b64decode(inline["data"])
+                        except Exception:
+                            continue
+                        if len(data) < 2000:
+                            continue
+                        _gemini_model = model
+                        return data, inline.get("mimeType") or "image/png", "gemini", ""
+            last_error = f"{model}: no image in the answer"
+            log.warning("gemini image: %s", last_error)
+
+    # Nothing worked: stop paying the latency on every request for a while.
+    _gemini_off_until = time.monotonic() + 600
+    raise ImageError(f"gemini image unavailable ({last_error})")
+
+
+async def _pollinations(prompt: str, width: int, height: int, seed: int) -> tuple[bytes, str, str, str]:
+    """Text -> picture. Pollinations renders the prompt and returns JPEG bytes."""
+    global _pollinations_last
+    url = POLLINATIONS_URL.format(prompt=urllib.parse.quote(prompt, safe=""))
+    params = {
+        "width": width,
+        "height": height,
+        "model": POLLINATIONS_MODEL,
+        "nologo": "true",
+        "seed": seed,
+    }
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
+                res = await client.get(url, params=params, headers={"User-Agent": UA})
+        except httpx.HTTPError as exc:
+            raise ImageError("معلش، مولد الصور مش رادّ دلوقتي. جرّب تاني بعد شوية.") from exc
+
+        if res.status_code == 402:
+            # Free tier: one image every 45s per network. A short wait is worth
+            # taking; a long one is not, so the app falls back instead.
+            _pollinations_last = time.monotonic()
+            found = re.search(r"[Rr]etry after (\d+)", res.text or "")
+            wait = int(found.group(1)) if found else POLLINATIONS_MIN_GAP
+            log.info("pollinations free window closed, %ss left", wait)
+            if attempt == 0 and wait <= 10:
+                await asyncio.sleep(wait + 1)
+                continue
+            raise ImageError(f"مولد الصور المجاني بيسمح بصورة كل ٤٥ ثانية. جرّب تاني بعد {wait} ثانية.")
+
+        ctype = res.headers.get("content-type", "")
+        if res.status_code != 200 or not ctype.startswith("image/") or len(res.content) < 2000:
+            log.warning("pollinations failed: HTTP %s %s", res.status_code, ctype)
+            raise ImageError("معلش، مقدرتش أولّد الصورة دلوقتي. جرّب تاني.")
+        _pollinations_last = time.monotonic()
+        return res.content, ctype, "pollinations", url
+    raise ImageError("معلش، مولد الصور مش فاضي دلوقتي. جرّب تاني بعد شوية.")
+
+
 async def make_image(
     prompt: str,
     style: str = "ai",
@@ -224,22 +308,37 @@ async def make_image(
         result = await _real_photo(text)
     else:
         result = None
-        # Pollinations limits anonymous callers, so one quick retry covers the
-        # common "too soon after the last picture" refusal.
-        render_prompt = await _english_prompt(text)
-        for attempt in range(2):
-            try:
-                result = await _pollinations(render_prompt, width, height, seed)
-                break
-            except ImageError as exc:
-                if attempt == 0:
-                    log.info("pollinations retry after: %s", exc)
-                    await asyncio.sleep(3)
-                else:
-                    # The generator is down; a real photo still answers.
-                    log.warning("falling back to a real photo: %s", exc)
+        notes: list[str] = []
+
+        # 1) Gemini, when the chat key can also draw.
+        try:
+            result = await _gemini_image(text)
+        except ImageError as exc:
+            notes.append(str(exc))
+            log.info("gemini image skipped: %s", exc)
+
+        # 2) Pollinations, but only when its 45-second window is free again.
         if result is None:
-            result = await _real_photo(text)
+            gap = time.monotonic() - _pollinations_last
+            if _pollinations_last and gap < POLLINATIONS_MIN_GAP:
+                notes.append(f"pollinations busy for {int(POLLINATIONS_MIN_GAP - gap)}s more")
+                log.info("pollinations skipped: %.0fs left in the free window", POLLINATIONS_MIN_GAP - gap)
+            else:
+                render_prompt = await _english_prompt(text)
+                try:
+                    result = await _pollinations(render_prompt, width, height, seed)
+                except ImageError as exc:
+                    notes.append(str(exc))
+                    log.warning("pollinations failed: %s", exc)
+
+        # 3) A real photo is better than nothing, and always available.
+        if result is None:
+            log.info("falling back to a real photo (%s)", " | ".join(notes))
+            try:
+                result = await _real_photo(text)
+            except ImageError as real_exc:
+                busy = next((note for note in notes if "٤٥" in note), "")
+                raise ImageError(busy or str(real_exc)) from real_exc
 
     _remember(key, result)
     return result
