@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session as OrmSession
 from . import ai, auth, approvals
 from .agent import FINAL_STATUSES, AgentLoop
 from .auth import QuotaExceeded, get_current_user
+from .config import settings
 from .db import get_engine, get_session
 from .models import Approval, Task, TaskStep, User
 from .tools.registry import ToolRegistry, register_default_tools
@@ -52,7 +53,14 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="agent")
 # SQLite allows one writer at a time, so a background thread and a request can
 # collide there even though Postgres handles it fine. Tests (and any single-
 # threaded dev run) set MH_TASKS_INLINE=1 to run the loop inside the request.
-INLINE = os.environ.get("MH_TASKS_INLINE") == "1"
+#
+# It can never switch on in production: the variable is absent from the Render
+# environment, and even if someone set it there, APP_ENV=production wins. A task
+# running inside the request would hold a response open for minutes.
+_INLINE_REQUESTED = os.environ.get("MH_TASKS_INLINE") == "1"
+INLINE = _INLINE_REQUESTED and settings.app_env != "production"
+if _INLINE_REQUESTED and not INLINE:
+    log.error("MH_TASKS_INLINE=1 ignored: production always runs tasks on the worker pool")
 
 
 def _submit(fn, *args) -> None:

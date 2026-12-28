@@ -171,3 +171,26 @@ def test_now_tool_is_narrow_and_only_registered_tools_exist():
         assert registry.get(name) is None
         result = registry.execute(name, {})
         assert result.status == "fatal"
+
+
+def test_inline_mode_can_never_be_enabled_in_production(monkeypatch):
+    """MH_TASKS_INLINE is a test switch only: production always uses the pool."""
+    import importlib
+
+    from app import tasks_api as mod
+
+    monkeypatch.setenv("MH_TASKS_INLINE", "1")
+    monkeypatch.setattr(mod.settings, "app_env", "production")
+    try:
+        importlib.reload(mod)
+        assert mod.INLINE is False
+    finally:
+        monkeypatch.undo()
+        importlib.reload(mod)
+
+
+def test_loop_prompt_does_not_name_the_user():
+    from app.agent import DEFAULT_SYSTEM
+
+    assert "محمد" not in DEFAULT_SYSTEM
+    assert "صاحب الحساب" in DEFAULT_SYSTEM

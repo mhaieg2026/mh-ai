@@ -140,6 +140,45 @@
   }
   #send:disabled{opacity:.4;cursor:default}
 
+  /* ---------- tasks ---------- */
+  .taskcard{display:flex;flex-direction:column;gap:8px;min-width:230px;max-width:min(92vw,420px)}
+  .taskcard .tgoal{font-size:13.5px;color:var(--ivory);line-height:1.6}
+  .taskcard .tstat{font-size:12px;color:#8a8b94}
+  .taskcard .tstat.run{color:var(--gold)}
+  .taskcard .tstat.bad{color:#e2726c}
+  .taskcard ol.tsteps{margin:0;padding-inline-start:18px;font-size:12px;color:#a9a7a0;line-height:1.8}
+  .taskcard .tanswer{font-size:13.5px;line-height:1.75;color:var(--ivory);white-space:pre-wrap}
+  .taskcard .tacts{display:flex;gap:8px;flex-wrap:wrap}
+  .taskcard .tacts button{
+    min-height:44px;padding:8px 14px;border-radius:12px;border:1px solid var(--line);
+    background:var(--card2);color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer;
+  }
+  .taskcard .tacts button.yes{background:#1f3a2b;border-color:#2c5c40;color:#d6f0df}
+  .taskcard .tacts button.no{background:#3a1f1f;border-color:#5c2c2c;color:#f0d6d6}
+  .taskcard .tacts button:disabled{opacity:.5;cursor:default}
+
+  /* ---------- tasks / approvals panel ---------- */
+  #panel{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.62);display:flex;align-items:flex-end;justify-content:center}
+  #panel[hidden]{display:none}
+  #panel .sheet{
+    width:min(560px,100%);max-height:82vh;overflow:auto;background:var(--card);
+    border:1px solid var(--line);border-radius:18px 18px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom));
+  }
+  #panel h3{margin:0 0 10px;font-size:15px;color:var(--ivory);font-weight:600}
+  #panel .sect{margin:14px 0 6px;font-size:12.5px;color:#8a8b94}
+  #panel .prow{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px;background:var(--card2)}
+  #panel .prow .g{font-size:13px;color:var(--ivory);line-height:1.6;word-break:break-word}
+  #panel .prow .m{font-size:11.5px;color:#8a8b94;margin-top:4px}
+  #panel .prow .acts{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  #panel .prow button{
+    min-height:44px;padding:8px 14px;border-radius:11px;border:1px solid var(--line);
+    background:var(--card);color:var(--ivory);font-family:inherit;font-size:12.5px;cursor:pointer;
+  }
+  #panel .prow button.yes{background:#1f3a2b;border-color:#2c5c40;color:#d6f0df}
+  #panel .prow button.no{background:#3a1f1f;border-color:#5c2c2c;color:#f0d6d6}
+  #panel .close{min-height:44px;width:100%;margin-top:12px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer}
+  #panel .empty{font-size:12.5px;color:#6a6b74;padding:8px 2px}
+
   /* scroll to bottom */
   .to-bottom[hidden]{display:none}
   .to-bottom{
@@ -186,12 +225,29 @@
         <g class="mute"><line x1="16" y1="9" x2="21" y2="15"/><line x1="21" y1="9" x2="16" y2="15"/></g>
       </svg>
     </button>
+    <button id="btnTasks" class="hbtn" type="button" aria-label="المهام والموافقات" title="المهام والموافقات">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+        <circle cx="3.5" cy="6" r="1.2"/><circle cx="3.5" cy="12" r="1.2"/><circle cx="3.5" cy="18" r="1.2"/>
+      </svg>
+    </button>
     <button id="newChat" class="hbtn" type="button" aria-label="محادثة جديدة" title="محادثة جديدة">✚</button>
   </div>
 </header>
 
 <main id="chat" aria-live="polite" aria-label="المحادثة"></main>
 <button id="toBottom" class="to-bottom" type="button" hidden aria-label="روح لآخر رسالة">↓</button>
+
+<div id="panel" hidden role="dialog" aria-modal="true" aria-label="المهام والموافقات">
+  <div class="sheet">
+    <h3>المهام والموافقات</h3>
+    <div class="sect">مستنية موافقتك</div>
+    <div id="pApprovals"><div class="empty">مفيش حاجة مستنية موافقة.</div></div>
+    <div class="sect">آخر المهام</div>
+    <div id="pTasks"><div class="empty">لسه مفيش مهام.</div></div>
+    <button class="close" id="panelClose" type="button">اقفل</button>
+  </div>
+</div>
 
 <form id="f" autocomplete="off">
   <div class="cbox">
@@ -214,6 +270,10 @@
         <span>ملف</span>
       </button>
       <input id="fileInput" type="file" accept=".pdf,.docx,.txt,.md,.csv,.json,image/*" hidden>
+      <button class="tool" id="btnTask" type="button" title="شغّل المهمة دي كخطوات (وكيل) — بتوقف على موافقتك قبل أي إجراء حسّاس">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>مهمة</span>
+      </button>
       <span class="kbd">إنتر يبعت · شيفت+إنتر سطر جديد</span>
       <button id="send" type="submit" aria-label="إرسال">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#15130D" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -952,6 +1012,169 @@ toBottom.addEventListener('click', () => { chat.scrollTop = chat.scrollHeight; }
 
 window.addEventListener('online', () => setOnline(true));
 window.addEventListener('offline', () => setOnline(false));
+
+/* ---------- tasks: the agent loop, in the chat ---------- */
+const taskBtn   = document.getElementById('btnTask');
+const tasksBtn  = document.getElementById('btnTasks');
+const panel     = document.getElementById('panel');
+const panelClose= document.getElementById('panelClose');
+const pTasks    = document.getElementById('pTasks');
+const pApprovals= document.getElementById('pApprovals');
+
+const TASK_LABEL = {
+  planning:'بخطط…', running:'بينفّذ…', waiting_approval:'مستني موافقتك',
+  done:'خلصت', failed:'وقفت', canceled:'اتلغت'
+};
+
+function taskCard(goal){
+  const { row, bubble } = makeRow('bot');
+  bubble.classList.add('taskcard');
+  const g = document.createElement('div'); g.className = 'tgoal';
+  g.textContent = 'مهمة: ' + goal;
+  const st = document.createElement('div'); st.className = 'tstat run'; st.textContent = 'بخطط…';
+  const steps = document.createElement('ol'); steps.className = 'tsteps'; steps.hidden = true;
+  const ans = document.createElement('div'); ans.className = 'tanswer'; ans.hidden = true;
+  const acts = document.createElement('div'); acts.className = 'tacts';
+  bubble.append(g, st, steps, ans, acts);
+  chat.appendChild(row); scrollDown(true);
+  return { bubble, st, steps, ans, acts };
+}
+
+function renderTask(card, snap){
+  const s = snap.status || '';
+  card.st.className = 'tstat' + (s === 'failed' ? ' bad' : (['done','canceled'].includes(s) ? '' : ' run'));
+  card.st.textContent = TASK_LABEL[s] || s || '';
+  const list = snap.steps || [];
+  card.steps.hidden = !list.length;
+  card.steps.innerHTML = '';
+  list.forEach(step => {
+    const li = document.createElement('li');
+    const name = step.tool || (step.kind === 'answer' ? 'الرد' : step.kind);
+    const word = step.status === 'ok' ? 'تم' : (step.status === 'unknown' ? 'مش متأكد' : 'فشل');
+    li.textContent = name + ' — ' + word;
+    card.steps.appendChild(li);
+  });
+  if (snap.result){ card.ans.hidden = false; card.ans.textContent = snap.result; }
+  if (snap.error && s === 'failed'){ card.ans.hidden = false; card.ans.textContent = snap.error; }
+  card.acts.innerHTML = '';
+  if (snap.approval){
+    const ap = snap.approval;
+    const q = document.createElement('div'); q.className = 'tstat';
+    q.textContent = 'محتاج موافقتك: ' + ap.summary;
+    const yes = document.createElement('button'); yes.type='button'; yes.className = 'yes'; yes.textContent = 'وافق';
+    const no = document.createElement('button'); no.type='button'; no.className = 'no'; no.textContent = 'ارفض';
+    yes.onclick = () => decideApproval(ap.id, 'approve', [yes, no], snap.task_id, card);
+    no.onclick = () => decideApproval(ap.id, 'reject', [yes, no], snap.task_id, card);
+    card.acts.append(q, yes, no);
+  }
+}
+
+async function decideApproval(id, decision, buttons, taskId, card){
+  buttons.forEach(b => { b.disabled = true; });
+  const { ok, data } = await postJSON('/api/approvals/' + id, { decision }, 30000);
+  if (!ok){
+    addError((data && data.detail) || 'مش قادر أسجّل قرارك دلوقتي.');
+    buttons.forEach(b => { b.disabled = false; });
+    return;
+  }
+  if (card) card.acts.innerHTML = '';
+  if (taskId && card) followTask(taskId, card);
+  refreshPanel();
+}
+
+function followTask(taskId, card){
+  /* EventSource cannot send headers, so the device token rides in the query. */
+  if (!token) return;
+  try {
+    const es = new EventSource('/api/tasks/' + taskId + '/events?token=' + encodeURIComponent(token));
+    es.onmessage = ev => {
+      let snap = {};
+      try { snap = JSON.parse(ev.data); } catch(e){ return; }
+      if (snap.error === 'not_found'){ es.close(); return; }
+      renderTask(card, snap);
+      if (['done','failed','canceled'].includes(snap.status)) es.close();
+    };
+    es.addEventListener('done', () => es.close());
+    es.onerror = () => es.close();
+  } catch(e){}
+}
+
+async function runTask(goal){
+  if (busy) return;
+  setBusy(true); hideWelcome();
+  addBubble(goal, 'me');
+  const card = taskCard(goal);
+  try {
+    const { ok, data } = await postJSON('/api/tasks', { goal }, 30000);
+    if (!ok) throw { detail: data && data.detail };
+    renderTask(card, { status:'planning', steps: [] });
+    followTask(data.task_id, card);
+  } catch(err){
+    card.st.className = 'tstat bad';
+    card.st.textContent = (err && err.detail) || 'مش قادر أشغّل المهمة دلوقتي.';
+  } finally {
+    setBusy(false);
+    refreshPanel();
+  }
+}
+
+taskBtn.addEventListener('click', () => {
+  const text = input.value.trim();
+  if (!text){ note('اكتب المهمة الأول في الخانة، وبعدين دوس «مهمة».'); input.focus(); return; }
+  input.value = ''; input.style.height = 'auto';
+  runTask(text);
+});
+
+/* ---------- the tasks + approvals panel ---------- */
+function prow(goal, meta, actions){
+  const row = document.createElement('div'); row.className = 'prow';
+  const g = document.createElement('div'); g.className = 'g'; g.textContent = goal;
+  const m = document.createElement('div'); m.className = 'm'; m.textContent = meta;
+  row.append(g, m);
+  if (actions && actions.length){
+    const box = document.createElement('div'); box.className = 'acts';
+    actions.forEach(a => box.appendChild(a));
+    row.appendChild(box);
+  }
+  return row;
+}
+
+async function refreshPanel(){
+  try {
+    const [tasksRes, apprRes] = await Promise.all([
+      apiFetch('/api/tasks?limit=10'),
+      apiFetch('/api/approvals')
+    ]);
+    const tasks = tasksRes.ok ? (await tasksRes.json()).tasks || [] : [];
+    const apprs = apprRes.ok ? (await apprRes.json()).approvals || [] : [];
+
+    pApprovals.innerHTML = '';
+    if (!apprs.length){
+      const e = document.createElement('div'); e.className = 'empty';
+      e.textContent = 'مفيش حاجة مستنية موافقة.'; pApprovals.appendChild(e);
+    }
+    apprs.forEach(a => {
+      const yes = document.createElement('button'); yes.type='button'; yes.className='yes'; yes.textContent='وافق';
+      const no = document.createElement('button'); no.type='button'; no.className='no'; no.textContent='ارفض';
+      yes.onclick = () => decideApproval(a.id, 'approve', [yes, no], a.task_id, null);
+      no.onclick = () => decideApproval(a.id, 'reject', [yes, no], a.task_id, null);
+      pApprovals.appendChild(prow(a.summary, 'مهمة: ' + (a.task_id || '—'), [yes, no]));
+    });
+
+    pTasks.innerHTML = '';
+    if (!tasks.length){
+      const e = document.createElement('div'); e.className = 'empty';
+      e.textContent = 'لسه مفيش مهام.'; pTasks.appendChild(e);
+    }
+    tasks.forEach(t => {
+      pTasks.appendChild(prow(t.goal, (TASK_LABEL[t.status] || t.status) + (t.error ? ' — ' + t.error : ''), []));
+    });
+  } catch(e){}
+}
+
+tasksBtn.addEventListener('click', () => { panel.hidden = false; refreshPanel(); });
+panelClose.addEventListener('click', () => { panel.hidden = true; });
+panel.addEventListener('click', e => { if (e.target === panel) panel.hidden = true; });
 
 /* ---------- boot ---------- */
 function restore(){
