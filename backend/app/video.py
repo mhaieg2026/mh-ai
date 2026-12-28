@@ -67,7 +67,7 @@ SCRIPT_PROMPT = """انت كاتب سكريبت لشورت يوتيوب بالع
 اكتب {scenes} مشاهد بالظبط. كل مشهد فيه تلات حقول:
 - "narration": الجملة اللي هتتقال بصوت عالي. ٨ لـ ١٤ كلمة، عامية مصرية طبيعية زي حد بيحكي لصاحبه، من غير فصحى ومن غير كلام مكتوب.
 - "caption": نص قصير يظهر على الشاشة، ٢ لـ ٥ كلمات، ممكن يكون أهم معلومة أو رقم.
-- "image_query": وصف بالإنجليزي (٣ لـ ٦ كلمات) لصورة فوتوغرافية واقعية تعبّر عن المشهد.
+- "image_query": اسم الموضوع بالإنجليزي زي ما بيتكتب في عنوان مقال (٣ لـ ٦ كلمات، أسماء محددة مش كلام عام زي "history" أو "facts"). ده اللي هنجيب بيه صورة فوتوغرافية حقيقية.
 
 قواعد:
 - أول مشهد يبدأ بهوك قوي يخلي الواحد يكمّل.
@@ -211,7 +211,7 @@ async def _wikimedia(client: httpx.AsyncClient, query: str) -> str | None:
 async def _wikimedia_once(client: httpx.AsyncClient, query: str) -> str | None:
     params = {
         "action": "query", "format": "json", "generator": "search",
-        "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6, "gsrlimit": 8,
+        "gsrsearch": f"filetype:bitmap photo {query}", "gsrnamespace": 6, "gsrlimit": 10,
         "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 1280,
     }
     r = await client.get(WIKIMEDIA_API, params=params, headers={"User-Agent": UA})
@@ -224,7 +224,7 @@ async def _wikimedia_once(client: httpx.AsyncClient, query: str) -> str | None:
         info = (page.get("imageinfo") or [{}])[0]
         mime = info.get("mime", "")
         width = info.get("width") or 0
-        if mime in ("image/jpeg", "image/png") and width >= 900:
+        if mime in ("image/jpeg", "image/png") and width >= 1400:
             return info.get("thumburl") or info.get("url")
     return None
 
@@ -254,7 +254,7 @@ async def find_images(queries: list[str]) -> list[str | None]:
         out: list[str | None] = []
         for query in queries:
             url = None
-            for finder in (_pexels, _unsplash, _wikimedia, _wikipedia):
+            for finder in (_pexels, _unsplash, _wikipedia, _wikimedia):
                 try:
                     url = await finder(client, query)
                 except Exception as exc:  # noqa: BLE001
