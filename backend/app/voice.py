@@ -27,16 +27,7 @@ from .config import settings
 
 log = logging.getLogger("mh_ai.voice")
 
-# Model names drift and preview models get retired, so the list is discovered
-# from the API at runtime; these are the ones preferred when they exist.
-TTS_MODEL_HINTS = (
-    "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts",
-    "gemini-3.1-flash-tts-preview",
-    "gemini-2.5-flash-preview-tts",
-    "gemini-2.5-pro-preview-tts",
-)
-TTS_MODELS = TTS_MODEL_HINTS
+TTS_MODELS = ("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
 TTS_VOICES = ("Achird", "Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr")
 DEFAULT_VOICE = "Achird"   # picked by Mohamed from samples (Dec 28, 2026)
 # Fallback only, used when Gemini TTS fails: Microsoft's Egyptian voices.
@@ -99,36 +90,6 @@ def _gemini_models() -> list[str]:
     return out
 
 
-_tts_models_cache: list[str] | None = None
-
-
-async def _tts_models(client: httpx.AsyncClient) -> list[str]:
-    """TTS model ids this key can actually use, best first (cached)."""
-    global _tts_models_cache
-    if _tts_models_cache:
-        return _tts_models_cache
-    found: list[str] = []
-    try:
-        r = await client.get(
-            f"{PROVIDERS['gemini'].base_url}/models",
-            params={"pageSize": 200},
-            headers={"x-goog-api-key": settings.gemini_api_key},
-        )
-        if r.status_code == 200:
-            for item in r.json().get("models", []):
-                mid = str(item.get("name", "")).split("/")[-1]
-                if "tts" in mid.lower():
-                    found.append(mid)
-    except Exception as exc:  # network hiccup: fall back to the hints
-        log.info("TTS model discovery failed: %s", exc)
-    ordered = [m for m in TTS_MODEL_HINTS if m in found]
-    ordered += [m for m in found if m not in ordered]
-    ordered += [m for m in TTS_MODEL_HINTS if m not in ordered]
-    _tts_models_cache = ordered
-    log.info("TTS models: %s", ", ".join(ordered))
-    return ordered
-
-
 async def _edge_tts(text: str) -> bytes | None:
     """Free fallback: Microsoft's ar-EG neural voice, no key needed."""
     try:
@@ -156,9 +117,6 @@ async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, s
         raise VoiceError("مفيش كلام أقدر أقراه.")
 
     if not key:
-        mp3 = await _edge_tts(spoken)
-        if mp3:
-            return mp3, f"edge:{EDGE_FALLBACK_VOICE}", "audio/mpeg"
         raise VoiceError("الصوت مش متاح دلوقتي: مفتاح Gemini مش مضبوط على السيرفر.")
     name = voice if voice in TTS_VOICES else DEFAULT_VOICE
     body = {
@@ -171,7 +129,7 @@ async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, s
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     errors: list[str] = []
     async with httpx.AsyncClient(timeout=max(settings.ai_timeout_seconds, 60)) as client:
-        for model in await _tts_models(client):
+        for model in TTS_MODELS:
             try:
                 r = await client.post(
                     f"{PROVIDERS['gemini'].base_url}/models/{model}:generateContent",
@@ -198,10 +156,9 @@ async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, s
                 raise VoiceError("الصوت مش متاح دلوقتي: مفتاح Gemini مرفوض.")
             errors.append(f"{model}: {r.status_code} {r.text[:120]}")
     log.warning("Gemini TTS failed: %s", " | ".join(errors))
-    mp3 = await _edge_tts(spoken)
-    if mp3:
-        return mp3, f"edge:{EDGE_FALLBACK_VOICE}", "audio/mpeg"
-    raise VoiceError("معلش، الصوت مش راضي يتولد دلوقتي. جرّب تاني بعد شوية.")
+    # No Microsoft fallback: Mohamed rejected that voice. The app shows the text
+    # reply and says quietly that voice is unavailable for now.
+    raise VoiceError("الصوت مش متاح دلوقتي — الرد مكتوب قدامك.")
 
 
 async def transcribe(audio: bytes, mime: str = "audio/wav") -> str:
