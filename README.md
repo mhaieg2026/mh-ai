@@ -1,0 +1,122 @@
+# MH AI — Starter Project
+
+A first runnable foundation for the MH AI product:
+- FastAPI backend with health check and Meta WhatsApp webhook verification.
+- WhatsApp message receiver with a safe placeholder response flow.
+- Flutter Android starter UI with the approved black/gold visual direction.
+
+This is a development starter, **not a production-ready service**. It does not include live Meta credentials, an AI provider key, payment processing, production storage, or a deployed server.
+
+## 1) Backend setup
+
+Requirements: Python 3.11+
+
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\\Scripts\\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn app.main:app --reload
+```
+
+Open `http://127.0.0.1:8000/health`.
+
+Configure the Meta webhook callback URL as:
+`https://YOUR_PUBLIC_DOMAIN/webhooks/whatsapp`
+
+Set the same verify token in Meta and `WHATSAPP_VERIFY_TOKEN` in `.env`.
+For production, use HTTPS and set `WHATSAPP_APP_SECRET` to validate webhook signatures.
+
+## 2) Flutter app
+
+Install Flutter SDK, then:
+
+```bash
+cd mobile
+flutter pub get
+flutter run
+```
+
+The current UI is a visual starter. Chat and upload actions are not connected to the backend yet.
+
+## 3) Required secrets
+
+Never put API keys in Flutter source code or commit `.env` files. Keep secrets on the backend:
+- `WHATSAPP_ACCESS_TOKEN`
+- `WHATSAPP_PHONE_NUMBER_ID`
+- `WHATSAPP_VERIFY_TOKEN`
+- `WHATSAPP_APP_SECRET`
+- `AI_API_KEY`
+
+## 4) Next milestones
+
+1. Connect and verify a Meta WhatsApp Business Platform number.
+2. Connect an AI provider behind the backend (not directly from the app).
+3. Add secure file upload, malware/type checks, and document processing.
+4. Add user accounts, quotas, subscription billing, and admin dashboard.
+5. Test privacy, reliability, and costs before public launch.
+
+## Product scope for MVP
+
+- Arabic chat assistant
+- Summarize PDF/text
+- OCR from images
+- Translation
+- Draft letters and messages
+- WhatsApp as the first customer channel, with Android app in parallel
+
+## 5) AI provider (connected — v0.2)
+
+The backend now answers with a real model instead of the placeholder text.
+`app/ai.py` holds a provider registry and `app/config.py` holds the settings, so
+**switching provider is one line in `.env`**:
+
+```ini
+AI_PROVIDER=gemini            # gemini | groq | openrouter | mistral | pollinations
+AI_FALLBACK_PROVIDERS=pollinations
+AI_MODEL=                     # empty = the provider's default model
+```
+
+Keys go in `.env` only, never in Flutter code or git:
+`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY`.
+
+If the first provider fails (quota, outage, retired model) the chain in
+`AI_FALLBACK_PROVIDERS` is tried automatically, so one dead provider does not
+take the assistant down.
+
+Free-tier limits as measured today (see `مقارنة_مزوّدي_الذكاء_الاصطناعي.md`):
+
+| Provider | Free ceiling |
+| --- | --- |
+| Gemini 3.x Flash | 5 requests/min, 20 requests/day per project |
+| Gemini 3.1 / 3.5 Flash-Lite | 15 requests/min, 500 requests/day per project |
+| OpenRouter `:free` models | 20 requests/min, 50/day (1,000/day after a one-off $10 credit purchase) |
+| Groq (published per-model table) | e.g. gpt-oss-120b: 10/min, 100/day |
+| Pollinations (keyless) | 1 reply / 45s |
+
+### Local test endpoints
+
+```bash
+curl -s http://127.0.0.1:8000/health
+curl -s -X POST http://127.0.0.1:8000/api/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"عايز ألخص PDF فيه 20 صفحة، أعمل إيه؟"}'
+```
+
+`POST /webhooks/whatsapp` accepts a real Meta payload shape and, in
+`APP_ENV=development`, echoes the model reply back in the response so the whole
+WhatsApp flow can be tested without Meta credentials. It also answers Meta's
+`hub.challenge` verification handshake.
+
+### Still missing for live WhatsApp
+
+1. A Meta developer app + a WhatsApp Business number (needs a dedicated phone
+   number and Meta business verification — Mohamed has to own that step).
+2. `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`
+   and `WHATSAPP_VERIFY_TOKEN` in `.env`.
+3. A public HTTPS URL for the webhook (ngrok/Cloudflare tunnel for testing, a
+   real host for production).
+4. Per-user quota and a queue, because the free AI tiers are small (20–500
+   messages a day in total).
