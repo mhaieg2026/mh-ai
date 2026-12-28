@@ -76,7 +76,7 @@ SCRIPT_PROMPT = """انت كاتب سكريبت لشورت يوتيوب بالع
 - الكابشن مش تكرار حرفي للكلام.
 
 رد بـ JSON بس بالشكل ده:
-{{"title": "عنوان قصير للفيديو", "scenes": [{{"narration": "...", "caption": "...", "image_query": "..."}}]}}"""
+{{"title": "عنوان قصير للفيديو", "image_topic": "الموضوع بالإنجليزي في ٢-٤ كلمات (اسم المكان/الشيء بالظبط)", "scenes": [{{"narration": "...", "caption": "...", "image_query": "..."}}]}}"""
 
 
 async def _gemini_json(prompt: str, timeout: int = 90) -> dict:
@@ -149,7 +149,11 @@ async def write_script(topic: str, seconds: int, scenes: int) -> dict:
         })
     if not clean:
         raise VideoError("السكريبت طلع فاضي. جرّب موضوع تاني.")
-    return {"title": str(data.get("title", topic)).strip()[:120], "scenes": clean}
+    return {
+        "title": str(data.get("title", topic)).strip()[:120],
+        "image_topic": str(data.get("image_topic") or "").strip(),
+        "scenes": clean,
+    }
 
 
 # ----------------------------------------------------------------- voice ----
@@ -166,103 +170,139 @@ async def narrate(scenes: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- images ----
 
-async def _pexels(client: httpx.AsyncClient, query: str) -> str | None:
+async def _pexels(client: httpx.AsyncClient, query: str) -> list[tuple[str, str]]:
     if not settings.pexels_api_key:
-        return None
+        return []
     r = await client.get(PEXELS_API, params={"query": query, "orientation": "portrait",
-                                             "per_page": 5},
+                                             "per_page": 8},
                          headers={"Authorization": settings.pexels_api_key})
     if r.status_code != 200:
-        log.info("pexels %s: %s", r.status_code, r.text[:100])
-        return None
+        return []
+    out = []
     for photo in r.json().get("photos", []):
         url = photo.get("src", {}).get("portrait") or photo.get("src", {}).get("large2x")
         if url:
-            return url
-    return None
+            out.append((str(photo.get("id")), url))
+    return out
 
 
-async def _unsplash(client: httpx.AsyncClient, query: str) -> str | None:
+async def _unsplash(client: httpx.AsyncClient, query: str) -> list[tuple[str, str]]:
     if not settings.unsplash_access_key:
-        return None
+        return []
     r = await client.get(UNSPLASH_API, params={"query": query, "orientation": "portrait",
-                                               "per_page": 5},
+                                               "per_page": 8},
                          headers={"Authorization": f"Client-ID {settings.unsplash_access_key}"})
     if r.status_code != 200:
-        log.info("unsplash %s: %s", r.status_code, r.text[:100])
-        return None
-    for photo in r.json().get("results", []):
-        url = photo.get("urls", {}).get("regular")
-        if url:
-            return url
-    return None
+        return []
+    return [(str(p.get("id")), p["urls"]["regular"])
+            for p in r.json().get("results", []) if p.get("urls", {}).get("regular")]
 
 
-async def _wikimedia(client: httpx.AsyncClient, query: str) -> str | None:
-    """Keyless: Commons search for a bitmap, return a 1280px thumbnail URL."""
-    for attempt in range(3):
-        url = await _wikimedia_once(client, query)
-        if url:
-            return url
-        await asyncio.sleep(1.5 * (attempt + 1))   # search backend is often busy
-    return None
+def _usable(title: str, info: dict, min_width: int) -> bool:
+    return (info.get("mime") in ("image/jpeg", "image/png")
+            and (info.get("width") or 0) >= min_width)
 
 
-async def _wikimedia_once(client: httpx.AsyncClient, query: str) -> str | None:
-    params = {
-        "action": "query", "format": "json", "generator": "search",
-        "gsrsearch": f"filetype:bitmap photo {query}", "gsrnamespace": 6, "gsrlimit": 10,
-        "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 1280,
-    }
-    r = await client.get(WIKIMEDIA_API, params=params, headers={"User-Agent": UA})
-    if r.status_code != 200:
-        log.info("wikimedia %s: %s", r.status_code, r.text[:100])
-        return None
-    pages = (r.json().get("query") or {}).get("pages") or {}
-    ranked = sorted(pages.values(), key=lambda p: p.get("index", 99))
-    for page in ranked:
-        info = (page.get("imageinfo") or [{}])[0]
-        mime = info.get("mime", "")
-        width = info.get("width") or 0
-        if mime in ("image/jpeg", "image/png") and width >= 1400:
-            return info.get("thumburl") or info.get("url")
-    return None
-
-
-async def _wikipedia(client: httpx.AsyncClient, query: str) -> str | None:
-    """Keyless and reliable: the lead photo of the matching Wikipedia article."""
-    params = {
-        "action": "query", "format": "json", "generator": "search",
-        "gsrsearch": query, "gsrlimit": 1, "prop": "pageimages",
-        "piprop": "thumbnail", "pithumbsize": 1280,
-    }
+async def _wikipedia(client: httpx.AsyncClient, query: str) -> list[tuple[str, str]]:
+    """The lead photo of the matching article - usually a good modern picture."""
+    params = {"action": "query", "format": "json", "generator": "search",
+              "gsrsearch": query, "gsrlimit": 1, "prop": "pageimages",
+              "piprop": "thumbnail", "pithumbsize": 1280}
     r = await client.get("https://en.wikipedia.org/w/api.php", params=params,
                          headers={"User-Agent": UA})
     if r.status_code != 200:
-        return None
-    pages = (r.json().get("query") or {}).get("pages") or {}
-    for page in pages.values():
+        return []
+    out = []
+    for page in ((r.json().get("query") or {}).get("pages") or {}).values():
         thumb = (page.get("thumbnail") or {}).get("source")
         if thumb:
-            return thumb
-    return None
+            out.append((str(page.get("title", thumb)), thumb))
+    return out
 
 
-async def find_images(queries: list[str]) -> list[str | None]:
+async def _wikimedia(client: httpx.AsyncClient, query: str) -> list[tuple[str, str]]:
+    """Keyless: Commons search for bitmaps, best first (title, 1280px thumb)."""
+    for attempt in range(2):
+        params = {
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": f"filetype:bitmap photo {query}", "gsrnamespace": 6,
+            "gsrlimit": 12, "prop": "imageinfo", "iiprop": "url|size|mime",
+            "iiurlwidth": 1280,
+        }
+        r = await client.get(WIKIMEDIA_API, params=params, headers={"User-Agent": UA})
+        if r.status_code == 200:
+            pages = sorted(((r.json().get("query") or {}).get("pages") or {}).values(),
+                           key=lambda p: p.get("index", 99))
+            out = []
+            for page in pages:
+                info = (page.get("imageinfo") or [{}])[0]
+                url = info.get("thumburl") or info.get("url")
+                if url and _usable(page.get("title", ""), info, 1200):
+                    out.append((str(page.get("title", url)), url))
+            return out
+        await asyncio.sleep(1.5 * (attempt + 1))   # the search backend is often busy
+    return []
+
+
+def _tokens(text: str) -> list[str]:
+    return [w.lower() for w in re.findall(r"[A-Za-z]{4,}", text.replace("_", " "))]
+
+
+async def find_images(queries: list[str], topic_hint: str = "") -> list[str | None]:
+    """One *different* photo per scene, kept on the topic.
+
+    Every scene must get its own picture: candidates are taken in order and any
+    file already used is skipped. A candidate is preferred when its title shares
+    a word with the topic ("Egypt", "Giza"), which is what keeps a Mexican
+    pyramid out of a video about the Egyptian one; when nothing on-topic is left
+    the search widens (scene query, scene + topic, topic alone) before falling
+    back to the best unused picture.
+    """
+    must = _tokens(topic_hint)
+    used: set[str] = set()
+    picks: list[str | None] = []
+
+    def key(title: str, url: str) -> str:
+        name = title.split(":")[-1] if ":" in title else url.rsplit("/", 1)[-1]
+        return re.sub(r"[^a-z0-9]", "", name.lower())[:60]
+
     async with httpx.AsyncClient(timeout=30, follow_redirects=True,
                                  headers={"User-Agent": UA}) as client:
-        out: list[str | None] = []
         for query in queries:
-            url = None
-            for finder in (_pexels, _unsplash, _wikipedia, _wikimedia):
-                try:
-                    url = await finder(client, query)
-                except Exception as exc:  # noqa: BLE001
-                    log.info("%s failed for %r: %s", finder.__name__, query, exc)
-                if url:
+            attempts = [query]
+            if topic_hint and topic_hint.lower() not in query.lower():
+                attempts.append(f"{query} {topic_hint}")
+                attempts.append(topic_hint)
+            choice: tuple[str, str] | None = None
+            relaxed: tuple[str, str] | None = None
+            for attempt_query in attempts:
+                for finder in (_pexels, _unsplash, _wikipedia, _wikimedia):
+                    try:
+                        candidates = await finder(client, attempt_query)
+                    except Exception as exc:  # noqa: BLE001
+                        log.info("%s failed for %r: %s", finder.__name__, attempt_query, exc)
+                        continue
+                    for title, url in candidates:
+                        k = key(title, url)
+                        if k in used:
+                            continue
+                        on_topic = bool(must) and any(t in _tokens(title) for t in must)
+                        if on_topic:
+                            choice = (k, url)
+                            break
+                        if relaxed is None:
+                            relaxed = (k, url)
+                    if choice:
+                        break
+                if choice:
                     break
-            out.append(url)
-        return out
+            pick = choice or relaxed
+            if pick:
+                used.add(pick[0])
+                picks.append(pick[1])
+            else:
+                picks.append(None)
+    return picks
 
 
 # ---------------------------------------------------------------- github ----
@@ -339,7 +379,8 @@ async def produce_video(topic: str, seconds: int | None = None,
     log.info("job %s: %d scenes", job_id, len(script["scenes"]))
 
     clip = await narrate(script["scenes"])
-    images = await find_images([s["image_query"] for s in script["scenes"]])
+    images = await find_images([s["image_query"] for s in script["scenes"]],
+                               script.get("image_topic") or "")
 
     estimated = sum(len(s["narration"]) / ESTIMATED_CHARS_PER_SECOND for s in script["scenes"])
 

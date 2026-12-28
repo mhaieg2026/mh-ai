@@ -59,10 +59,10 @@ FONT_URLS = [
     "https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansArabic/NotoSansArabic-Bold.ttf",
 ]
 
-CAPTION_SIZE = 72
+CAPTION_SIZE = 84
 CAPTION_MAX_WIDTH = 920
 CAPTION_MAX_LINES = 3
-CAPTION_BOTTOM = 430          # px from the bottom edge (clear of YouTube's UI)
+CAPTION_BOTTOM = 560          # px from the bottom edge (clear of YouTube's UI)
 SCENE_GAP = 0.0               # scenes butt up; the narration already pauses
 
 
