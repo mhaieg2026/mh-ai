@@ -267,7 +267,9 @@ def _parse_cbe(html_text: str) -> tuple[list[dict], str]:
 
 async def _cbe_rates(query: str, client: httpx.AsyncClient) -> list[dict]:
     """The Central Bank's official rate for the currency the question is about."""
-    res = await client.get(CBE_URL, headers={"User-Agent": WIKI_UA})
+    # The Central Bank page answers a descriptive agent with a 269-byte stub; a
+    # browser string gets the real table.
+    res = await client.get(CBE_URL, headers={"User-Agent": UA})
     if res.status_code != 200:
         raise RuntimeError(f"cbe HTTP {res.status_code}")
     rows, updated = _parse_cbe(res.text)
