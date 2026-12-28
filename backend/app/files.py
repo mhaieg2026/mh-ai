@@ -173,7 +173,9 @@ async def _read_upload(upload: UploadFile) -> tuple[bytes, str]:
     if not data:
         raise FileError("الملف وصل فاضي. جرّب ترفعه تاني.")
     if len(data) > MAX_BYTES:
-        raise FileError("الملف أكبر من ١٢ ميجا. قسّمه أو ابعت نسخة أصغر.")
+        raise FileError(
+            f"الملف أكبر من {MAX_BYTES // (1024 * 1024)} ميجا. قسّمه أو ابعت نسخة أصغر."
+        )
     return data, upload.filename or "file"
 
 
