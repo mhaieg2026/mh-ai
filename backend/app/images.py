@@ -1,0 +1,306 @@
+"""Images for MH AI: free AI generation, plus real photos when asked.
+
+Both providers are free and need no key, so nothing here can bill anyone:
+
+* AI images   - Pollinations (image.pollinations.ai). No account, no key, no card.
+* Real photos - Wikipedia / Wikimedia Commons: the lead picture of the best
+                matching article, or the best matching Commons file.
+
+The app asks for an image with `GET /api/image?...` and gets the bytes back
+straight away, or posts to `POST /api/image` and gets a link it can show.
+Every failure comes back as a short Egyptian-Arabic message the app can print.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import re
+import urllib.parse
+from collections import OrderedDict
+
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel
+
+log = logging.getLogger("mh_ai.images")
+
+router = APIRouter()
+
+POLLINATIONS_URL = "https://image.pollinations.ai/prompt/{prompt}"
+POLLINATIONS_MODEL = "flux"
+UA = "MHAI/1.0 (+https://github.com/mhaieg2026/mh-ai)"
+
+MIN_SIDE = 256
+MAX_SIDE = 1280
+DEFAULT_SIDE = 1024
+
+ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+# A handful of recently generated images, so a reload or a second request for
+# the same prompt is instant instead of hitting the provider again.
+_CACHE: "OrderedDict[tuple, tuple[bytes, str, str, str | None]]" = OrderedDict()
+_CACHE_MAX = 24
+
+
+class ImageError(Exception):
+    """Carries a short Egyptian-Arabic message the app can show as-is."""
+
+
+def _side(value: int | None) -> int:
+    if not value:
+        return DEFAULT_SIDE
+    return max(MIN_SIDE, min(MAX_SIDE, int(value)))
+
+
+def _remember(key: tuple, value: tuple[bytes, str, str, str | None]) -> None:
+    _CACHE[key] = value
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
+
+
+async def _pollinations(prompt: str, width: int, height: int, seed: int) -> tuple[bytes, str, str, str]:
+    """Text -> picture. Pollinations renders the prompt and returns JPEG bytes."""
+    url = POLLINATIONS_URL.format(prompt=urllib.parse.quote(prompt, safe=""))
+    params = {
+        "width": width,
+        "height": height,
+        "model": POLLINATIONS_MODEL,
+        "nologo": "true",
+        "seed": seed,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
+            res = await client.get(url, params=params, headers={"User-Agent": UA})
+    except httpx.HTTPError as exc:
+        raise ImageError("معلش، مولد الصور مش رادّ دلوقتي. جرّب تاني بعد شوية.") from exc
+
+    ctype = res.headers.get("content-type", "")
+    if res.status_code != 200 or not ctype.startswith("image/") or len(res.content) < 2000:
+        log.warning("pollinations failed: HTTP %s %s", res.status_code, ctype)
+        raise ImageError("معلش، مقدرتش أولّد الصورة دلوقتي. جرّب تاني.")
+    return res.content, ctype, "pollinations", url
+
+
+def _wiki_lang(query: str) -> str:
+    return "ar" if ARABIC.search(query) else "en"
+
+
+async def _wiki_lead_image(query: str, lang: str, client: httpx.AsyncClient) -> tuple[str, str] | None:
+    """The picture at the top of the best matching Wikipedia article."""
+    api = f"https://{lang}.wikipedia.org/w/api.php"
+    search = {
+        "action": "query",
+        "list": "search",
+        "srsearch": query,
+        "srlimit": 3,
+        "format": "json",
+        "utf8": 1,
+    }
+    res = await client.get(api, params=search, headers={"User-Agent": UA})
+    if res.status_code != 200:
+        return None
+    hits = (res.json().get("query", {}) or {}).get("search", []) or []
+    titles = [hit.get("title", "") for hit in hits if hit.get("title")]
+    if not titles:
+        return None
+
+    info = {
+        "action": "query",
+        "titles": "|".join(titles),
+        "prop": "pageimages",
+        "piprop": "thumbnail|original",
+        "pithumbsize": MAX_SIDE,
+        "redirects": 1,
+        "format": "json",
+    }
+    res = await client.get(api, params=info, headers={"User-Agent": UA})
+    if res.status_code != 200:
+        return None
+    pages = ((res.json().get("query", {}) or {}).get("pages", {}) or {}).values()
+    for page in pages:
+        thumb = (page.get("thumbnail") or {}).get("source")
+        if thumb:
+            return thumb, f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(page.get('title', '').replace(' ', '_'))}"
+    return None
+
+
+async def _commons_image(query: str, client: httpx.AsyncClient) -> tuple[str, str] | None:
+    """Best matching picture file on Wikimedia Commons (retries when search is busy)."""
+    api = "https://commons.wikimedia.org/w/api.php"
+    params = {
+        "action": "query",
+        "generator": "search",
+        "gsrsearch": f"filetype:bitmap {query}",
+        "gsrnamespace": 6,
+        "gsrlimit": 3,
+        "prop": "imageinfo",
+        "iiprop": "url",
+        "iiurlwidth": MAX_SIDE,
+        "format": "json",
+    }
+    for attempt in range(2):
+        res = await client.get(api, params=params, headers={"User-Agent": UA})
+        if res.status_code == 200:
+            pages = ((res.json().get("query", {}) or {}).get("pages", {}) or {}).values()
+            for page in pages:
+                image = (page.get("imageinfo") or [{}])[0]
+                url = image.get("thumburl") or image.get("url")
+                if url:
+                    return url, f"https://commons.wikimedia.org/wiki/{urllib.parse.quote(page.get('title', ''))}"
+            return None
+        log.warning("commons search busy (HTTP %s), attempt %s", res.status_code, attempt + 1)
+    return None
+
+
+async def _real_photo(prompt: str) -> tuple[bytes, str, str, str | None]:
+    """A real photograph instead of a generated one."""
+    async with httpx.AsyncClient(timeout=45, follow_redirects=True) as client:
+        found = await _wiki_lead_image(prompt, _wiki_lang(prompt), client)
+        if not found:
+            found = await _commons_image(prompt, client)
+        if not found:
+            raise ImageError("معلش، مفيش صورة حقيقية واضحة للموضوع ده. جرّب كلمات تانية.")
+
+        url, source = found
+        try:
+            res = await client.get(url, headers={"User-Agent": UA})
+        except httpx.HTTPError as exc:
+            raise ImageError("معلش، مش قادر أجيب الصورة دلوقتي. جرّب تاني.") from exc
+    ctype = res.headers.get("content-type", "")
+    if res.status_code != 200 or not ctype.startswith("image/") or len(res.content) < 2000:
+        raise ImageError("معلش، مش قادر أجيب الصورة دلوقتي. جرّب تاني.")
+    return res.content, ctype, "wikimedia", source
+
+
+async def _english_prompt(text: str) -> str:
+    """Pollinations renders Arabic badly, so the description goes in English.
+
+    The chat model already configured for the app does the translation; if it is
+    unavailable the original text is used and the picture still comes back.
+    """
+    if not ARABIC.search(text):
+        return text
+    try:
+        from .ai import generate_reply
+
+        reply, _ = await generate_reply(
+            "Translate this picture description into one short English image prompt. "
+            "Reply with the English prompt only: no quotes, no notes, one line.\n\n" + text
+        )
+        line = (reply or "").strip().strip('"').splitlines()[0].strip()[:300]
+        if line and not ARABIC.search(line):
+            return line
+    except Exception as exc:  # translation is a nicety, never a blocker
+        log.warning("prompt translation failed: %s", exc)
+    return text
+
+
+async def make_image(
+    prompt: str,
+    style: str = "ai",
+    width: int | None = None,
+    height: int | None = None,
+    seed: int | None = None,
+) -> tuple[bytes, str, str, str | None]:
+    """Returns (bytes, content_type, provider, source_page_url)."""
+    text = prompt.strip()
+    if len(text) < 2:
+        raise ImageError("اكتب وصف الصورة الأول.")
+
+    width, height = _side(width), _side(height)
+    if seed is None:
+        seed = int(hashlib.sha1(text.encode("utf-8")).hexdigest()[:6], 16)
+    key = (text.lower(), style, width, height, seed)
+
+    cached = _CACHE.get(key)
+    if cached:
+        _CACHE.move_to_end(key)
+        return cached
+
+    if style == "real":
+        result = await _real_photo(text)
+    else:
+        result = None
+        # Pollinations limits anonymous callers, so one quick retry covers the
+        # common "too soon after the last picture" refusal.
+        render_prompt = await _english_prompt(text)
+        for attempt in range(2):
+            try:
+                result = await _pollinations(render_prompt, width, height, seed)
+                break
+            except ImageError as exc:
+                if attempt == 0:
+                    log.info("pollinations retry after: %s", exc)
+                    await asyncio.sleep(3)
+                else:
+                    # The generator is down; a real photo still answers.
+                    log.warning("falling back to a real photo: %s", exc)
+        if result is None:
+            result = await _real_photo(text)
+
+    _remember(key, result)
+    return result
+
+
+class ImageIn(BaseModel):
+    prompt: str
+    style: str = "ai"          # ai | real
+    width: int | None = None
+    height: int | None = None
+    seed: int | None = None
+
+
+@router.get("/api/image")
+async def image_bytes(
+    prompt: str = Query(..., description="What the picture should show"),
+    style: str = Query("ai", description="ai = generated, real = a real photo"),
+    width: int | None = Query(None),
+    height: int | None = Query(None),
+    seed: int | None = Query(None),
+):
+    """The picture itself, ready for an <img src>."""
+    try:
+        data, ctype, provider, source = await make_image(prompt, style, width, height, seed)
+    except ImageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    headers = {
+        "Cache-Control": "public, max-age=86400",
+        "X-Image-Provider": provider,
+        "Content-Length": str(len(data)),
+    }
+    if source:
+        headers["X-Image-Source"] = source
+    return Response(content=data, media_type=ctype, headers=headers)
+
+
+@router.post("/api/image")
+async def image_json(payload: ImageIn):
+    """Generate a picture and hand back a link the app can show and keep."""
+    try:
+        data, ctype, provider, source = await make_image(
+            payload.prompt, payload.style, payload.width, payload.height, payload.seed
+        )
+    except ImageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    query = {
+        "prompt": payload.prompt.strip(),
+        "style": payload.style,
+        "width": str(_side(payload.width)),
+        "height": str(_side(payload.height)),
+    }
+    if payload.seed is not None:
+        query["seed"] = str(payload.seed)
+    return {
+        "prompt": payload.prompt.strip(),
+        "provider": provider,               # pollinations | wikimedia
+        "image_url": "/api/image?" + urllib.parse.urlencode(query),
+        "source_url": source,               # the article/file page, for real photos
+        "mime": ctype,
+        "bytes": len(data),
+        "width": _side(payload.width),
+        "height": _side(payload.height),
+    }
