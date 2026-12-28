@@ -1,19 +1,21 @@
+import base64
 import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .ai import AIError, active_provider, generate_reply
 from .config import settings
+from .voice import VoiceError, synthesize, transcribe
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("mh_ai")
 
-app = FastAPI(title="MH AI API", version="0.2.0")
+app = FastAPI(title="MH AI API", version="0.3.0")
 
 STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -26,8 +28,9 @@ def health():
     return {
         "status": "ok",
         "service": "MH AI API",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "ai_provider": active_provider(),
+        "voice": {"stt": True, "tts": True},
     }
 
 
@@ -107,3 +110,83 @@ async def chat(payload: ChatIn):
         log.error("AI reply failed: %s", exc)
         raise HTTPException(status_code=502, detail="AI provider unavailable") from exc
     return {"provider": provider, "reply": reply}
+
+
+def _clean_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:
+    return [
+        {"role": m["role"], "content": m["content"]}
+        for m in (history or [])
+        if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
+    ][-10:]
+
+
+class VoiceIn(BaseModel):
+    audio_b64: str
+    mime: str = "audio/wav"
+    history: list[dict[str, str]] | None = None
+    speak: bool = True
+    voice: str | None = None
+
+
+@app.post("/api/voice")
+async def voice_turn(payload: VoiceIn):
+    """One round trip: user's recording -> transcript -> reply -> spoken reply."""
+    try:
+        audio = base64.b64decode(payload.audio_b64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="audio_b64 is not valid base64") from exc
+    if len(audio) < 2000:
+        raise HTTPException(status_code=400, detail="معلش، التسجيل قصير أوي. دوس على المايك واتكلم تاني.")
+
+    try:
+        transcript = (await transcribe(audio, payload.mime or "audio/wav")).strip()
+    except VoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not transcript or transcript.replace(".", "").strip() in ("غير واضح", "مش واضح"):
+        raise HTTPException(status_code=422, detail="معلش، مش سامعك كويس. جرّب تسجّل تاني بصوت أوضح.")
+
+    try:
+        reply, provider = await generate_reply(transcript, _clean_history(payload.history))
+    except AIError as exc:
+        log.error("AI reply failed (voice): %s", exc)
+        raise HTTPException(status_code=502, detail="AI provider unavailable") from exc
+
+    audio_out = None
+    voice_name = None
+    if payload.speak:
+        try:
+            wav, voice_name = await synthesize(reply, payload.voice)
+            audio_out = base64.b64encode(wav).decode()
+        except VoiceError as exc:
+            # Text still goes back, so the app shows the reply without sound.
+            log.warning("TTS failed for /api/voice: %s", exc)
+
+    return {
+        "transcript": transcript,
+        "reply": reply,
+        "provider": provider,
+        "audio_b64": audio_out,
+        "audio_mime": "audio/wav" if audio_out else None,
+        "voice": voice_name,
+    }
+
+
+class TTSIn(BaseModel):
+    text: str
+    voice: str | None = None
+
+
+@app.post("/api/tts")
+async def text_to_speech(payload: TTSIn):
+    """Read any text aloud (used by the speaker button on a reply)."""
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="text is required")
+    try:
+        wav, _ = await synthesize(payload.text, payload.voice)
+    except VoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(
+        content=wav,
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store", "Content-Length": str(len(wav))},
+    )
