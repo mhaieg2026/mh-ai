@@ -1294,7 +1294,9 @@ panel.addEventListener('click', e => { if (e.target === panel) closePanel(); });
 function restore(){
   try { history = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e){ history = []; }
   if (!Array.isArray(history)) history = [];
-  history = history.filter(m => m && typeof m.content === 'string');
+  /* A task entry has a goal and an id, not a content string: keep it, or the
+     card it draws is lost on every reload. */
+  history = history.filter(m => m && (typeof m.content === 'string' || (m.role === 'task' && m.task_id)));
   if (!history.length){ showWelcome(); return; }
   history.forEach(m => {
     if (m.role === 'user'){ addBubble(m.content, 'me'); return; }
