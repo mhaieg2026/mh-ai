@@ -208,6 +208,38 @@ def _domain(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+# Words that carry no topic in Arabic or English, so they never count as a match.
+STOPWORDS = {
+    "من", "هو", "هي", "في", "على", "عن", "الى", "إلى", "ما", "ماذا", "هل", "لماذا",
+    "كيف", "متى", "اين", "أين", "كان", "كانت", "هذا", "هذه", "ذلك", "التي", "الذي",
+    "مع", "او", "أو", "و", "ثم", "كل", "بعد", "قبل", "بين", "عند", "قد", "لا", "نعم",
+    "the", "and", "for", "with", "who", "what", "when", "where", "why", "how", "was",
+    "were", "is", "are", "of", "in", "on", "to", "a", "an", "does", "did",
+}
+DIACRITICS = re.compile(r"[\u064B-\u0652\u0670\u0640]")
+
+
+def _normalize(text: str) -> str:
+    """Loose Arabic/English form, so a match does not depend on spelling details."""
+    text = DIACRITICS.sub("", text or "")
+    text = re.sub("[أإآ]", "ا", text)
+    text = text.replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي")
+    return text.lower()
+
+
+def _keywords(query: str) -> list[str]:
+    words = re.split(r"[^\w\u0600-\u06FF]+", _normalize(query))
+    return [word for word in words if len(word) > 2 and word not in STOPWORDS]
+
+
+def _relevant(item: dict, keywords: list[str]) -> bool:
+    """A result must mention something the question is about."""
+    if not keywords:
+        return True
+    haystack = _normalize(f"{item.get('title', '')} {item.get('snippet', '')}")
+    return any(word in haystack for word in keywords)
+
+
 def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
     merged: list[dict] = []
     seen: set[str] = set()
@@ -263,7 +295,17 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         found["duckduckgo"][ddg_keep:],
     ]
 
-    results = _merge(groups, limit)
+    merged = _merge(groups, limit)
+    keywords = _keywords(text)
+    results = [item for item in merged if _relevant(item, keywords)]
+    dropped = len(merged) - len(results)
+    if dropped:
+        log.info("search dropped %s off-topic results for %r (keywords: %s)", dropped, text, keywords)
+
+    # Nothing relevant from the web: keep the Wikipedia answers, which come from
+    # its own keyword search and are on topic by construction.
+    if not results:
+        results = [item for item in _merge([found["wikipedia"]], limit)][:limit]
     if not results:
         raise SearchError("معلش، مفيش نتايج واضحة للسؤال ده دلوقتي. جرّب كلمات تانية.")
 
@@ -277,6 +319,7 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         "results": results,
         "summary": summary,
         "providers": providers,
+        "filtered_out": dropped,
         "took_ms": int((time.monotonic() - started) * 1000),
     }
 
