@@ -188,6 +188,29 @@ def touch_usage(db: OrmSession, user_id: str, kind: str, n: int = 1) -> int:
     raise RuntimeError("unreachable")
 
 
+class QuotaExceeded(RuntimeError):
+    """Today's ceiling for a quota kind is reached. Carries the Arabic message."""
+
+
+def spend_quota(db: OrmSession, user: User, kind: str) -> int:
+    """Take one unit of `kind` for `user`, or raise QuotaExceeded.
+
+    This is the only place a unit is spent. The HTTP routes reach it through
+    require_quota, and the agent loop's tool adapters reach it through a small
+    injected spender, so there is exactly one set of ceilings.
+    """
+    limit = FREE_LIMITS.get(kind, 0)
+    if not limit:
+        return 0
+    global_limit = GLOBAL_LIMITS.get(kind, 0)
+    if global_limit and global_used(db, kind) >= global_limit:
+        raise QuotaExceeded("الخدمة مشغولة دلوقتي. جرّب بعد شوية.")
+    used = quota_used(db, user.id, kind)
+    if used >= limit:
+        raise QuotaExceeded(f"وصلت لحد {kind} النهاردة. جرّب تاني بكرة.")
+    return touch_usage(db, user.id, kind)
+
+
 def require_quota(kind: str) -> Callable[..., User]:
     """Dependency factory: check today's ceiling for kind and consume one unit.
 
@@ -203,20 +226,15 @@ def require_quota(kind: str) -> Callable[..., User]:
     ) -> User:
         if not limit:
             return user
-        global_limit = GLOBAL_LIMITS.get(kind, 0)
-        if global_limit and global_used(db, kind) >= global_limit:
+        try:
+            spend_quota(db, user, kind)
+        except QuotaExceeded as exc:
+            busy = "مشغولة" in str(exc)
             raise HTTPException(
-                status_code=503,
-                detail="الخدمة مشغولة دلوقتي. جرّب بعد شوية.",
-                headers={"Retry-After": "300"},
-            )
-        if quota_used(db, user.id, kind) >= limit:
-            raise HTTPException(
-                status_code=429,
-                detail=f"وصلت لحد {kind} النهاردة. جرّب تاني بكرة.",
-                headers={"Retry-After": str(_seconds_until_midnight())},
-            )
-        touch_usage(db, user.id, kind)
+                status_code=503 if busy else 429,
+                detail=str(exc),
+                headers={"Retry-After": "300" if busy else str(_seconds_until_midnight())},
+            ) from exc
         return user
 
     return dependency
