@@ -1,0 +1,71 @@
+name: Render video
+
+# Builds one 1080x1920 short with burned-in Arabic captions.
+# Triggered by POST /api/video on the backend, which sends the job spec as
+# base64 JSON. The audio is already uploaded to the job's release by the
+# backend; this workflow adds video.mp4 to the same release, so the download
+# link is public and permanent.
+#
+# Free on a public repo: 4 cores, 16 GB RAM, 2000 minutes/month.
+
+on:
+  workflow_dispatch:
+    inputs:
+      spec:
+        description: 'Base64 JSON job spec built by /api/video'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: System packages (ffmpeg + Arabic fonts)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-naskh-arabic \
+            || sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          ffmpeg -hide_banner -filters | grep -E 'zoompan|overlay' >/dev/null
+
+      - name: Python packages
+        run: pip install --quiet pillow arabic-reshaper python-bidi
+
+      - name: Decode the job spec
+        env:
+          SPEC: ${{ inputs.spec }}
+        run: |
+          printf '%s' "$SPEC" | base64 -d > "$RUNNER_TEMP/spec.json"
+          python - "$RUNNER_TEMP/spec.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print("job", d["job_id"], "|", len(d["scenes"]), "scenes |", d.get("title", ""))
+          PY
+
+      - name: Render
+        run: python scripts/render_video.py "$RUNNER_TEMP/spec.json" --out "$RUNNER_TEMP/video.mp4"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ github.run_id }}
+          path: ${{ runner.temp }}/video.mp4
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach video.mp4 to the job's release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(python -c "import json,os;print(json.load(open(os.environ['RUNNER_TEMP']+'/spec.json'))['release_tag'])")
+          echo "release: $TAG"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Video $TAG" --notes "Auto-rendered by the video workflow."
+          gh release upload "$TAG" "$RUNNER_TEMP/video.mp4" --clobber
