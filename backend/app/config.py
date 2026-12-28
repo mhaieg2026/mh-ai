@@ -27,6 +27,19 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     mistral_api_key: str = ""
 
+    # --- video pipeline (/api/video) ---
+    # Free stack: Gemini for script + voice, Wikimedia/Wikipedia for photos,
+    # GitHub Actions for the render. Keys come from the environment only.
+    github_token: str = ""                 # repo scope: contents + actions write
+    github_repo: str = "mhaieg2026/mh-ai"
+    github_branch: str = "main"
+    video_workflow: str = "video.yml"
+    video_voice: str = "Achird"            # Gemini TTS voice
+    video_seconds: int = 30
+    video_api_key: str = ""                # optional shared secret for /api/video
+    pexels_api_key: str = ""               # optional; Wikimedia is keyless
+    unsplash_access_key: str = ""          # optional
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

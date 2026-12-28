@@ -11,6 +11,7 @@ from .ai import AIError, active_provider, generate_reply
 from .config import settings
 from .images import router as images_router
 from .search import router as search_router
+from .video import router as video_router
 from .voice import VoiceError, synthesize, transcribe
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
 
@@ -25,6 +26,8 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 # Images (free AI generation + real photos) and web search.
 app.include_router(images_router)
 app.include_router(search_router)
+# Shorts: script + narration + photos, rendered by GitHub Actions.
+app.include_router(video_router)
 
 GREETING = "أهلًا بك في MH AI Assistant ✨"
 
@@ -37,6 +40,7 @@ def health():
         "version": "0.3.0",
         "ai_provider": active_provider(),
         "voice": {"stt": True, "tts": True},
+        "video": {"enabled": bool(settings.github_token), "voice": settings.video_voice},
     }
 
 
