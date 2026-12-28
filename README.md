@@ -146,3 +146,41 @@ curl -s 'http://127.0.0.1:8000/api/search?q=من هو خوفو&limit=5'
 curl -s -o out.jpg 'http://127.0.0.1:8000/api/image?prompt=هرم الجيزة وقت الغروب'
 curl -s 'http://127.0.0.1:8000/api/image?prompt=خوفو&style=real' -o khufu.jpg
 ```
+
+## 7) Video (v0.5): topic in, 1080x1920 short out
+
+`POST /api/video` with `{"topic": "...", "seconds": 30, "scenes": 6}` returns a
+download link, a title and the scene list. The Render free instance (0.1 CPU)
+never encodes video; it only does the cheap parts and hands the render to
+GitHub Actions (4 cores, free on a public repo, ~80 s per short).
+
+1. Gemini writes a 6-scene script in Egyptian Arabic (JSON mode).
+2. One Gemini TTS take in the **Achird** voice. The free tier allows only 10 TTS
+   requests a day per model, so a scene-per-call design would eat a day's budget
+   per video; the runner splits the single take on its real silences instead.
+3. One real photo per scene: Pexels -> Unsplash -> the Wikipedia article's lead
+   photo -> Wikimedia Commons search. The last two need no key.
+4. The take goes up as a release asset and `.github/workflows/video.yml` is
+   dispatched with a base64 job spec.
+5. `scripts/render_video.py` draws Arabic captions with Pillow (native RTL via
+   Raqm, so nothing comes out mirrored), Ken-Burns each photo, muxes the audio,
+   and the video lands as a run artifact **and** as `video.mp4` on the same
+   release - that asset URL is what `/api/video` returns.
+
+Poll `GET /api/video/{job_id}` until `status` is `ready`.
+
+Environment (Render dashboard, never in the repo):
+
+| variable | what it needs |
+| --- | --- |
+| `GITHUB_TOKEN` | Contents: write + Actions: write on this repo |
+| `GITHUB_REPO` | `mhaieg2026/mh-ai` (default) |
+| `VIDEO_VOICE` | `Achird` (default) |
+| `PEXELS_API_KEY`, `UNSPLASH_ACCESS_KEY` | optional; Wikimedia needs no key |
+| `VIDEO_API_KEY` | optional shared secret; when set, send `x-api-key` |
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/video \
+  -H 'Content-Type: application/json' \
+  -d '{"topic": "ليه الهرم الأكبر لسه واقف"}'
+```
