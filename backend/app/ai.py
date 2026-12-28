@@ -25,16 +25,10 @@ from typing import Any
 import httpx
 
 from .config import settings
+from .prompts import SYSTEM_PROMPT
 
 log = logging.getLogger("mh_ai.ai")
 
-SYSTEM_PROMPT = (
-    "انت «MH AI Assistant»، مساعد ذكي بيشتغل على واتساب وبيساعد المستخدم المصري. "
-    "اتكلم بالعامية المصرية، ببساطة وبشكل مباشر. "
-    "ساعد في تلخيص الملفات والنصوص، الترجمة، وصياغة الرسائل والخطابات. "
-    "لو السؤال محتاج معلومة مش متأكد منها قول كده. "
-    "خلي الرد قصير ومنظم، من غير حشو، وبحد أقصى ٦ سطور إلا لو المستخدم طلب تفاصيل."
-)
 
 
 @dataclass(frozen=True)
