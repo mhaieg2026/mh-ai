@@ -1050,7 +1050,7 @@ function renderTask(card, snap){
   list.forEach(step => {
     const li = document.createElement('li');
     const name = step.tool || (step.kind === 'answer' ? 'الرد' : step.kind);
-    const word = step.status === 'ok' ? 'تم' : (step.status === 'unknown' ? 'مش متأكد' : 'فشل');
+    const word = ({ok:'تم', unknown:'مش متأكد', pending:'مستني', skipped:'اتخطى'})[step.status] || 'فشل';
     li.textContent = name + ' — ' + word;
     card.steps.appendChild(li);
   });
