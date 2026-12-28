@@ -236,3 +236,75 @@ def test_agent_loop_end_to_end_with_the_real_registry(tmp_path):
     assert [s.kind for s in steps] == ["tool", "answer"]
     assert steps[0].tool == "now"
     assert steps[0].status == "ok"
+
+
+def test_approval_round_trip_with_a_custom_sensitive_tool(tmp_path):
+    """The gate itself: a sensitive tool waits, then runs once it is approved."""
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app import approvals
+    from app.agent import AgentLoop, ModelReply
+    from app.db import get_engine, init_db
+    from app.models import Approval, TaskStep, User
+    from app.tools.registry import ToolRegistry, ToolSpec, ok
+
+    engine = get_engine(f"sqlite:///{(tmp_path / 'approve.db').as_posix()}")
+    init_db(engine)
+
+    def session_factory():
+        return OrmSession(engine, expire_on_commit=False)
+
+    setup = session_factory()
+    setup.add(User(id="usr_appr", created_at=0, updated_at=0))
+    setup.commit()
+    setup.close()
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolSpec(
+            name="danger",
+            description="إجراء حسّاس للاختبار",
+            params_model=build().get("now").params_model,
+            sensitive=True,
+            timeout_s=5,
+            quota_kind=None,
+            idempotent=False,
+            verify=lambda result: result.status == "ok",
+            adapter=lambda args: ok({"done": True}),
+        )
+    )
+
+    class FakeModel:
+        def __init__(self):
+            self.turns = 0
+
+        def decide(self, *, system, messages, tools, timeout_s):
+            self.turns += 1
+            if self.turns == 1:
+                return ModelReply(tool_name="danger", tool_args={})
+            return ModelReply(text="خلصت بعد الموافقة.")
+
+    loop = AgentLoop(FakeModel(), registry, session_factory, deadline_s=30)
+    db = session_factory()
+    try:
+        task = loop.create_task(db, user_id="usr_appr", goal="اعمل الإجراء")
+    finally:
+        db.close()
+
+    waiting = loop.run(task.id)
+    assert waiting.status == "waiting_approval"
+
+    check = session_factory()
+    approval = check.query(Approval).filter(Approval.task_id == task.id).one()
+    approvals.approve(check, approval.id, "usr_appr")
+    check.close()
+
+    done = loop.resume_after_approval(task.id)
+    assert done.status == "done"
+    assert "الموافقة" in (done.result or "")
+
+    steps = session_factory()
+    rows = steps.query(TaskStep).filter(TaskStep.task_id == task.id).order_by(TaskStep.idx).all()
+    steps.close()
+    assert rows[0].tool == "danger"
+    assert rows[0].status == "ok"

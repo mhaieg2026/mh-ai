@@ -21,6 +21,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -349,6 +350,24 @@ def _tools_block(tools: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# A reply cut off mid-JSON still carries most of its answer; the quotes are what
+# the user must never see, so the text is salvaged instead of shown raw.
+_SALVAGE_ANSWER = re.compile(r'"answer"\s*:\s*"((?:[^"\\]|\\.)*)', re.S)
+
+
+def _salvage_answer(text: str) -> str | None:
+    match = _SALVAGE_ANSWER.search(text)
+    if not match:
+        return None
+    body = match.group(1)
+    try:
+        value = json.loads('"' + body + '"')
+    except Exception:
+        value = body.replace('\\n', "\n").replace('\\"', '"')
+    value = value.strip()
+    return value or None
+
+
 def parse_decision(raw: str, provider: str | None = None) -> ModelDecision:
     """Read the model's JSON turn; anything else is treated as a plain answer."""
     text = (raw or "").strip()
@@ -373,6 +392,9 @@ def parse_decision(raw: str, provider: str | None = None) -> ModelDecision:
             answer = data.get("answer") or data.get("text")
             if isinstance(answer, str) and answer.strip():
                 return ModelDecision(text=answer.strip(), provider=provider)
+    salvaged = _salvage_answer(text) if '"answer"' in text else None
+    if salvaged:
+        return ModelDecision(text=salvaged, provider=provider)
     return ModelDecision(text=text or None, provider=provider)
 
 

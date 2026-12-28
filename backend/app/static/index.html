@@ -148,7 +148,11 @@
   .taskcard .tstat.bad{color:#e2726c}
   .taskcard ol.tsteps{margin:0;padding-inline-start:18px;font-size:12px;color:#a9a7a0;line-height:1.8}
   .taskcard .tanswer{font-size:13.5px;line-height:1.75;color:var(--ivory);white-space:pre-wrap}
-  .taskcard .tacts{display:flex;gap:8px;flex-wrap:wrap}
+  .taskcard .tacts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .taskcard .tacts .tbtns{display:flex;gap:8px;flex-basis:100%}
+  .taskcard .tacts .tq{flex-basis:100%;font-size:12px;color:#8a8b94}
+  .taskcard .tmore{margin-top:6px;background:#191b20;border:1px solid #2a2c33;color:#cfd0d6;
+    border-radius:8px;padding:4px 10px;font-size:12px;font-family:inherit;cursor:pointer}
   .taskcard .tacts button{
     min-height:44px;padding:8px 14px;border-radius:12px;border:1px solid var(--line);
     background:var(--card2);color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer;
@@ -557,10 +561,16 @@ async function ask(text, opts){
   hideWelcome();
   setBusy(true);
   showTyping('بيكتب…');
+  /* A cold server can take half a minute; say so instead of looking frozen. */
+  const slow = setTimeout(() => {
+    const lbl = document.querySelector('#typing .lbl');
+    if (lbl) lbl.textContent = 'السيرفر بارد شوية، بيجهّز الرد…';
+  }, 12000);
   try {
     const prior = retry ? history.filter(m => !(m.role === 'user' && m.content === text)).slice(-10)
                         : history.slice(0, -1).slice(-10);
-    const { ok, status, data } = await postJSON('/api/chat', { message: text, history: prior }, 100000);
+    const { ok, status, data } = await postJSON('/api/chat', { message: text, history: prior }, 45000);
+    clearTimeout(slow);
     hideTyping();
     if (!ok) throw { status, detail: data && data.detail };
     const reply = ((data && data.reply) || '').trim();
@@ -570,12 +580,13 @@ async function ask(text, opts){
     save();
     setOnline(true);
   } catch (err) {
+    clearTimeout(slow);
     hideTyping();
     let status = err && err.status;
     if (err && err.name === 'AbortError') status = -1;
     if (status === undefined) status = 0;          /* network failure */
     const msg = status === -1
-      ? 'الطلب خد وقت طويل أوي ومفيش رد. جرّب تاني.'
+      ? 'الطلب عدا ٤٥ ثانية من غير رد، فقفته. السيرفر المجاني بينام وبيقوم تاني، فجرّب دلوقتي — غالبًا هيرد أسرع.'
       : arabicError(status, err && err.detail);
     addError(msg, text);
     if (status === 0 || status === -1) setOnline(false);
@@ -1037,7 +1048,45 @@ function taskCard(goal){
   const acts = document.createElement('div'); acts.className = 'tacts';
   bubble.append(g, st, steps, ans, acts);
   chat.appendChild(row); scrollDown(true);
-  return { bubble, st, steps, ans, acts };
+  return { row, bubble, st, steps, ans, acts };
+}
+
+/* A task result can arrive as a JSON envelope or as markdown. The card shows the
+   text the user reads: unwrapped, plain, and folded when it is long. */
+function taskText(raw){
+  let text = String(raw == null ? '' : raw).trim();
+  if (text.startsWith('{') && text.endsWith('}')){
+    try {
+      const data = JSON.parse(text);
+      if (data && typeof data === 'object'){
+        for (const key of ['answer', 'text', 'result', 'message']){
+          if (typeof data[key] === 'string' && data[key].trim()){ text = data[key].trim(); break; }
+        }
+      }
+    } catch(e){}
+  }
+  return text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/```/g, '').trim();
+}
+
+function renderAnswer(card, raw){
+  const text = taskText(raw);
+  if (!text){ card.ans.hidden = true; return; }
+  card.ans.hidden = false;
+  card.ans.innerHTML = '';
+  const long = text.length > 420 || text.split('\n').length > 8;
+  const body = document.createElement('div');
+  body.textContent = long ? text.split('\n').slice(0, 6).join('\n') + '…' : text;
+  card.ans.appendChild(body);
+  card.ans.dataset.raw = text;
+  if (long){
+    const more = document.createElement('button');
+    more.type = 'button'; more.className = 'tmore'; more.textContent = 'اعرض الكل';
+    more.onclick = () => {
+      body.textContent = text;
+      more.remove();
+    };
+    card.ans.appendChild(more);
+  }
 }
 
 function renderTask(card, snap){
@@ -1054,18 +1103,21 @@ function renderTask(card, snap){
     li.textContent = name + ' — ' + word;
     card.steps.appendChild(li);
   });
-  if (snap.result){ card.ans.hidden = false; card.ans.textContent = snap.result; }
-  if (snap.error && s === 'failed'){ card.ans.hidden = false; card.ans.textContent = snap.error; }
+  if (snap.result) renderAnswer(card, snap.result);
+  else if (snap.error && s === 'failed') renderAnswer(card, snap.error);
+  else card.ans.hidden = true;
   card.acts.innerHTML = '';
   if (snap.approval){
     const ap = snap.approval;
-    const q = document.createElement('div'); q.className = 'tstat';
+    const q = document.createElement('div'); q.className = 'tq';
     q.textContent = 'محتاج موافقتك: ' + ap.summary;
+    const row = document.createElement('div'); row.className = 'tbtns';
     const yes = document.createElement('button'); yes.type='button'; yes.className = 'yes'; yes.textContent = 'وافق';
     const no = document.createElement('button'); no.type='button'; no.className = 'no'; no.textContent = 'ارفض';
     yes.onclick = () => decideApproval(ap.id, 'approve', [yes, no], snap.task_id, card);
     no.onclick = () => decideApproval(ap.id, 'reject', [yes, no], snap.task_id, card);
-    card.acts.append(q, yes, no);
+    row.append(yes, no);
+    card.acts.append(q, row);
   }
 }
 
@@ -1077,26 +1129,70 @@ async function decideApproval(id, decision, buttons, taskId, card){
     buttons.forEach(b => { b.disabled = false; });
     return;
   }
-  if (card) card.acts.innerHTML = '';
-  if (taskId && card) followTask(taskId, card);
+  /* The decision is in: show that the task is moving again before the next
+     snapshot arrives, and keep watching it from here. */
+  if (card){
+    card.acts.innerHTML = '';
+    card.st.className = 'tstat run';
+    card.st.textContent = decision === 'approve' ? 'بينفّذ…' : 'اترفض، بوقف…';
+  }
+  if (taskId){
+    const target = card || cardFor(taskId);
+    if (target) followTask(taskId, target);
+  }
   refreshPanel();
 }
 
+const watchers = new Map();   /* task id -> one watcher, so a decision never doubles the stream */
+
+function cardFor(taskId){
+  const row = document.querySelector('[data-task="' + taskId + '"]');
+  return row && row._card ? row._card : null;
+}
+
 function followTask(taskId, card){
-  /* EventSource cannot send headers, so the device token rides in the query. */
-  if (!token) return;
-  try {
-    const es = new EventSource('/api/tasks/' + taskId + '/events?token=' + encodeURIComponent(token));
-    es.onmessage = ev => {
-      let snap = {};
-      try { snap = JSON.parse(ev.data); } catch(e){ return; }
-      if (snap.error === 'not_found'){ es.close(); return; }
-      renderTask(card, snap);
-      if (['done','failed','canceled'].includes(snap.status)) es.close();
-    };
-    es.addEventListener('done', () => es.close());
-    es.onerror = () => es.close();
-  } catch(e){}
+  if (!taskId || !card) return;
+  const open = watchers.get(taskId);
+  if (open){ open.card = card; return; }   /* already watching: just retarget the card */
+
+  const w = { card, es: null, timer: null, stopped: false };
+  watchers.set(taskId, w);
+
+  const stop = () => {
+    w.stopped = true;
+    if (w.es){ try { w.es.close(); } catch(e){} w.es = null; }
+    clearTimeout(w.timer);
+    watchers.delete(taskId);
+  };
+
+  const apply = snap => {
+    if (w.stopped || !snap) return;
+    if (snap.error === 'not_found'){ stop(); return; }
+    renderTask(w.card, snap);
+    if (['done','failed','canceled'].includes(snap.status)) stop();
+  };
+
+  /* The stream is the fast path; the poll is the safety net, so a stream that
+     ends (or never opens) can never leave the card stuck on an old state. */
+  const poll = async () => {
+    if (w.stopped) return;
+    try {
+      const res = await apiFetch('/api/tasks/' + taskId);
+      if (res.ok) apply(await res.json());
+    } catch(e){}
+    if (!w.stopped) w.timer = setTimeout(poll, 2500);
+  };
+
+  if (token){
+    try {
+      /* EventSource cannot send headers, so the device token rides in the query. */
+      const es = new EventSource('/api/tasks/' + taskId + '/events?token=' + encodeURIComponent(token));
+      w.es = es;
+      es.onmessage = ev => { try { apply(JSON.parse(ev.data)); } catch(e){} };
+      es.onerror = () => { if (w.es){ try { w.es.close(); } catch(e){} w.es = null; } };
+    } catch(e){}
+  }
+  poll();
 }
 
 async function runTask(goal){
@@ -1107,7 +1203,11 @@ async function runTask(goal){
   try {
     const { ok, data } = await postJSON('/api/tasks', { goal }, 30000);
     if (!ok) throw { detail: data && data.detail };
-    renderTask(card, { status:'planning', steps: [] });
+    card.row.dataset.task = data.task_id;
+    card.row._card = card;
+    renderTask(card, { status:'planning', steps: [], task_id: data.task_id });
+    history.push({ role:'task', task_id: data.task_id, goal });
+    save();
     followTask(data.task_id, card);
   } catch(err){
     card.st.className = 'tstat bad';
@@ -1172,9 +1272,23 @@ async function refreshPanel(){
   } catch(e){}
 }
 
-tasksBtn.addEventListener('click', () => { panel.hidden = false; refreshPanel(); });
-panelClose.addEventListener('click', () => { panel.hidden = true; });
-panel.addEventListener('click', e => { if (e.target === panel) panel.hidden = true; });
+let panelTimer = null;
+function openPanel(){
+  panel.hidden = false;
+  refreshPanel();
+  clearInterval(panelTimer);
+  /* A task can finish while the panel is open: keep it current instead of
+     showing whatever was true the moment it opened. */
+  panelTimer = setInterval(() => { if (!panel.hidden) refreshPanel(); }, 5000);
+}
+function closePanel(){
+  panel.hidden = true;
+  clearInterval(panelTimer);
+  panelTimer = null;
+}
+tasksBtn.addEventListener('click', openPanel);
+panelClose.addEventListener('click', closePanel);
+panel.addEventListener('click', e => { if (e.target === panel) closePanel(); });
 
 /* ---------- boot ---------- */
 function restore(){
@@ -1183,8 +1297,18 @@ function restore(){
   history = history.filter(m => m && typeof m.content === 'string');
   if (!history.length){ showWelcome(); return; }
   history.forEach(m => {
-    if (m.role === 'user') addBubble(m.content, 'me');
-    else addBubble(fmt(m.content), 'bot', { html:true, raw: m.content });
+    if (m.role === 'user'){ addBubble(m.content, 'me'); return; }
+    if (m.role === 'task' && m.task_id){
+      /* A task card is not text: bring it back and keep watching it, so a reload
+         no longer wipes the task out of the conversation. */
+      const card = taskCard(m.goal || 'مهمة');
+      card.row.dataset.task = m.task_id;
+      card.row._card = card;
+      renderTask(card, { status:'planning', steps: [], task_id: m.task_id });
+      followTask(m.task_id, card);
+      return;
+    }
+    addBubble(fmt(m.content), 'bot', { html:true, raw: m.content });
   });
   scrollDown(true);
 }

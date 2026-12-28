@@ -128,6 +128,10 @@ class ToolSpec:
     max_bytes: int = 20000
     verify: Callable[[ToolResult], bool] | None = None
     adapter: Callable[[dict], ToolResult] | None = None
+    # False when the tool exists in the contract but cannot run on this server
+    # yet (sending is closed in phase 1). The loop refuses it up front instead of
+    # asking the user to approve something that cannot happen.
+    available: bool = True
 
 
 class ToolRegistry:
@@ -444,6 +448,9 @@ def register_default_tools(
         ("send_message", "ابعت رسالة واتساب أو إيميل (محتاجة موافقة)", SendMessageParams, True, 30,
          "send", False, verify_send_message, _send_adapter),
     ]
+    # Sending stays closed in phase 1: the adapter answers "not configured", and
+    # the loop refuses the call before it ever reaches an approval.
+    unavailable = {"send_message"}
     for name, desc, params, sensitive, timeout, quota, idem, verify, adapter in rows:
         registry.register(
             ToolSpec(
@@ -456,5 +463,6 @@ def register_default_tools(
                 idempotent=idem,
                 verify=verify,
                 adapter=adapter,
+                available=name not in unavailable,
             )
         )

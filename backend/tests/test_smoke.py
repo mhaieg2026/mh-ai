@@ -264,7 +264,7 @@ def test_price_question_without_a_fresh_number_says_so(monkeypatch):
 
     import asyncio
 
-    data = asyncio.run(search_mod.web_search("سعر الدولار النهاردة"))
+    data = asyncio.run(search_mod.web_search("سعر الذهب النهاردة"))
     assert "مالقيتش سعر محدّث" in data["answer"]
 
 

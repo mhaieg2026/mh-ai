@@ -63,17 +63,29 @@ CAIRO = ZoneInfo("Africa/Cairo")
 # The Central Bank of Egypt publishes the official rates on one page. It is the
 # authority for "what is the dollar today", so it is read before anything else.
 CBE_URL = "https://www.cbe.org.eg/en/economic-research/statistics/exchange-rates"
-CURRENCY_NAMES = {
-    "دولار": "US Dollar",
-    "يورو": "Euro",
-    "استرليني": "Pound Sterling",
-    "استرلينى": "Pound Sterling",
-    "ريال": "Saudi Riyal",
-    "درهم": "UAE Dirham",
-    "دينار": "Kuwaiti Dinar",
-    "فرنك": "Swiss Franc",
-    "ين": "Japanese Yen",
+# Each entry: what a user may type -> (row name on the CBE page, Arabic label).
+# Matching is exact on the row name and there is no fallback to the dollar:
+# answering a question about the Turkish lira with the dollar's rate is worse
+# than saying there is no official rate for it.
+CURRENCY_NAMES: dict[str, tuple[str, str]] = {
+    "دولار امريكي": ("US Dollar", "الدولار الأمريكي"),
+    "دولار": ("US Dollar", "الدولار الأمريكي"),
+    "يورو": ("Euro", "اليورو"),
+    "جنيه استرليني": ("Pound Sterling", "الجنيه الإسترليني"),
+    "استرليني": ("Pound Sterling", "الجنيه الإسترليني"),
+    "استرلينى": ("Pound Sterling", "الجنيه الإسترليني"),
+    "ريال سعودي": ("Saudi Riyal", "الريال السعودي"),
+    "ريال": ("Saudi Riyal", "الريال السعودي"),
+    "درهم اماراتي": ("UAE Dirham", "الدرهم الإماراتي"),
+    "درهم": ("UAE Dirham", "الدرهم الإماراتي"),
+    "دينار كويتي": ("Kuwaiti Dinar", "الدينار الكويتي"),
+    "فرنك": ("Swiss Franc", "الفرنك السويسري"),
+    "ين ياباني": ("Japanese Yen", "الين الياباني"),
+    "ين": ("Japanese Yen", "الين الياباني"),
 }
+# The CBE page quotes some currencies per 100 (e.g. «Japanese Yen 100»); the
+# unit has to be said out loud or the number reads 100 times too small.
+UNIT_RE = re.compile(r"^(?P<name>.+?)\s+(?P<unit>\d{2,4})$")
 PRICE_WORDS = re.compile(
     r"سعر|أسعار|اسعار|بكام|سعر الصرف|الدولار|اليورو|الذهب|الفضة|ريال|درهم|دينار|فرنك|"
     r"\bprice\b|\brate\b|exchange rate",
@@ -265,6 +277,26 @@ def _parse_cbe(html_text: str) -> tuple[list[dict], str]:
     return rows, updated
 
 
+def _wanted_currencies(query: str) -> list[tuple[str, str]]:
+    """(row name, Arabic label) for every currency the question names, longest
+    phrase first so «ريال سعودي» wins over «ريال»."""
+    found: list[tuple[str, str]] = []
+    for word in sorted(CURRENCY_NAMES, key=len, reverse=True):
+        name, label = CURRENCY_NAMES[word]
+        if word in query and (name, label) not in found:
+            found.append((name, label))
+    return found
+
+
+def _row_for(rows: list[dict], name: str) -> dict | None:
+    """The exact row for that currency, or None. Never substitutes another."""
+    for row in rows:
+        base = UNIT_RE.sub(r"\g<name>", row["name"]).strip()
+        if base.lower() == name.lower():
+            return row
+    return None
+
+
 async def _cbe_rates(query: str, client: httpx.AsyncClient) -> list[dict]:
     """The Central Bank's official rate for the currency the question is about."""
     # The Central Bank page answers a descriptive agent with a 269-byte stub; a
@@ -275,22 +307,39 @@ async def _cbe_rates(query: str, client: httpx.AsyncClient) -> list[dict]:
     rows, updated = _parse_cbe(res.text)
     if not rows:
         raise RuntimeError("cbe table not readable")
-    wanted = next((name for word, name in CURRENCY_NAMES.items() if word in query), None)
-    picked = [row for row in rows if wanted and wanted.lower() in row["name"].lower()]
-    if not picked:
-        picked = rows[:1]
     out: list[dict] = []
-    for row in picked[:2]:
+    wanted = _wanted_currencies(query)
+    for name, label in wanted:
+        row = _row_for(rows, name)
+        if row is None:
+            continue
+        unit_match = UNIT_RE.match(row["name"])
+        unit = unit_match.group("unit") if unit_match else ""
+        per = f"لكل {unit} " if unit else ""
         out.append(
             {
-                "title": f"سعر {row['name']} الرسمي (البنك المركزي المصري)",
+                "title": f"سعر {label} الرسمي (البنك المركزي المصري)",
                 "url": CBE_URL,
-                "snippet": f"شراء {row['buy']} — بيع {row['sell']} جنيه"
+                "snippet": f"شراء {row['buy']} — بيع {row['sell']} جنيه {per}{label}"
                 + (f" (آخر تحديث {updated})" if updated else ""),
                 "source": "cbe",
+                "currency": label,
+                "unit": unit,
                 "published_at": updated or None,
             }
         )
+    if not out and wanted:
+        # The table was read and this currency is simply not on it. That is a
+        # fact worth saying, and different from "I could not reach the bank".
+        return [
+            {
+                "source": "cbe_missing",
+                "title": "مفيش سعر رسمي للعملة دي",
+                "url": CBE_URL,
+                "snippet": "",
+                "published_at": updated or None,
+            }
+        ]
     return out
 
 
@@ -344,6 +393,21 @@ async def _google_news(
     if res.status_code != 200:
         raise RuntimeError(f"news HTTP {res.status_code}")
     return _parse_news(res.text, max_age_hours)[:limit]
+
+
+GOOGLE_NEWS_HOSTS = {"news.google.com"}
+
+
+def _source_urls(results: list[dict], limit: int = 3) -> list[str]:
+    """Links for the answer, real articles first.
+
+    A Google News link is a wrapper around a search page, not the article the
+    answer came from, so it only appears when nothing else is available.
+    """
+    urls = [item["url"] for item in results if item.get("url")]
+    direct = [url for url in urls if _domain(url) not in GOOGLE_NEWS_HOSTS]
+    wrapped = [url for url in urls if _domain(url) in GOOGLE_NEWS_HOSTS]
+    return (direct + wrapped)[:limit]
 
 
 def _domain(url: str) -> str:
@@ -475,12 +539,34 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
     )
 
     if price:
-        # A price question needs a number. If the official rate is there it is
-        # the answer, word for word; if nothing carries a number, say so instead
-        # of dressing up an old article as today's price.
-        official_item = next((item for item in results if item.get("source") == "cbe"), None)
-        if official_item is not None:
-            answer = official_item["snippet"] + ". الرقم ده رسمي من البنك المركزي المصري."
+        # A price question needs a number from the right source. The official
+        # rate, when it exists for exactly this currency, is the answer word for
+        # word; when the currency is simply not on the official table, say that;
+        # and when nothing carries a number, say that too instead of dressing up
+        # an old article as today's price.
+        official_items = [item for item in results if item.get("source") == "cbe"]
+        missing = any(item.get("source") == "cbe_missing" for item in results)
+        results = [item for item in results if item.get("source") != "cbe_missing"]
+        named = _wanted_currencies(text)
+        if official_items:
+            answer = "؛ ".join(item["snippet"] for item in official_items[:2])
+            answer += ". الأرقام دي رسمية من البنك المركزي المصري."
+            if len(official_items) > 1:
+                answer += " (سعر صرف مباشر بين العملتين مش منشور رسميًا، فده سعر كل واحدة بالجنيه.)"
+        elif missing:
+            labels = " و".join(label for _, label in named)
+            return {
+                "query": text,
+                "lang": lang or _lang(text),
+                "answer": f"مفيش سعر رسمي لـ{labels} عند البنك المركزي المصري، "
+                "ومش هحطلك سعر عملة تانية مكانه.",
+                "results": results[:limit],
+                "summary": "",
+                "sources": _source_urls(results),
+                "providers": providers,
+                "filtered_out": dropped,
+                "took_ms": int((time.monotonic() - started) * 1000),
+            }
         elif not any(_has_number(item.get("snippet") or "") for item in results):
             return {
                 "query": text,
@@ -489,7 +575,7 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
                 "فمش هقولك رقم مش مضمون — جرّب تسأل تاني بعد شوية.",
                 "results": results[:limit],
                 "summary": "",
-                "sources": [item["url"] for item in results[:3]],
+                "sources": _source_urls(results),
                 "providers": providers,
                 "filtered_out": dropped,
                 "took_ms": int((time.monotonic() - started) * 1000),
@@ -504,7 +590,7 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         "answer": answer,
         "results": results,
         "summary": answer or summary,      # kept for older clients
-        "sources": [item["url"] for item in results[:3]],
+        "sources": _source_urls(results),
         "providers": providers,
         "filtered_out": dropped,
         "took_ms": int((time.monotonic() - started) * 1000),
@@ -518,6 +604,9 @@ ANSWER_INSTRUCTIONS = """\
 - استخدم النتايج اللي تحت بس. لو النتايج مش فيها الإجابة، قول بصراحة: «النتايج اللي لقيتها مش فيها الإجابة دي».
 - متخترعش رقم ولا سعر ولا تاريخ.
 - ٣ أسطر بالكتير، واذكر اسم الموقع اللي جبت منه المعلومة بين قوسين.
+- لو طلب «تقرير» أو «تفاصيل» أو «إيه اللي حصل»: خد راحتك لحد ١٠ سطور، كل سطر معلومة
+  مختلفة من مصدر مختلف مع اسم المصدر. متكررش نفس الخبر بصيغ مختلفة ومتحشيش.
+- لو لينك الخبر من Google News، اذكر اسم الجريدة المكتوب في عنوان الخبر نفسه، مش «Google News».
 - لو السؤال عن سعر أو نتيجة متغيرة (دولار، ذهب، مباراة)، قول إن الأرقام بتتغير ولازم يتأكد من مصدر لحظي.
 """
 

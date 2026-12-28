@@ -117,7 +117,8 @@ def test_quota_blocks_at_the_limit_and_reports_retry_after(client):
         r = probe_client.get("/api/_probe_tts", headers=bearer(token))
         assert r.status_code == 429
         assert int(r.headers["Retry-After"]) > 0
-        assert "tts" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert "الصوت" in detail and "tts" not in detail
 
 
 def test_usage_counter_is_per_user_per_day(client):
@@ -151,3 +152,23 @@ def test_global_limit_returns_503_busy(client, monkeypatch):
         r = probe_client.get("/api/_probe_image", headers=bearer(token))
         assert r.status_code == 503
         assert r.headers["Retry-After"] == "300"
+
+
+def test_the_ceiling_holds_on_the_counter_itself(client):
+    """A unit is refused at the ceiling, and the counter never passes it."""
+    from app.models import User
+
+    token = signup(client)
+    db = OrmSession(client.engine)
+    try:
+        user_id = db.execute(select(SessionRow)).scalars().first().user_id
+        user = db.get(User, user_id)
+        limit = auth.FREE_LIMITS["tts"]
+        for _ in range(limit):
+            auth.spend_quota(db, user, "tts")
+        assert auth.quota_used(db, user_id, "tts") == limit
+        with pytest.raises(auth.QuotaExceeded):
+            auth.spend_quota(db, user, "tts")
+        assert auth.quota_used(db, user_id, "tts") == limit
+    finally:
+        db.close()

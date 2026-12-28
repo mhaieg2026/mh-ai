@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as OrmSession
 
@@ -156,46 +156,99 @@ def global_used(db: OrmSession, kind: str) -> int:
     return int(total or 0)
 
 
-def touch_usage(db: OrmSession, user_id: str, kind: str, n: int = 1) -> int:
-    """Add n to today's counter for kind and return the new total.
-
-    Two requests can race on the first insert; the loser retries as an update.
-    """
-    now = utc_ms()
-    for attempt in (1, 2):
-        row = db.execute(
-            select(UsageCounter).where(
+def _row_exists(db: OrmSession, user_id: str, kind: str) -> bool:
+    return (
+        db.execute(
+            select(UsageCounter.id).where(
                 UsageCounter.user_id == user_id,
                 UsageCounter.day == today(),
                 UsageCounter.kind == kind,
             )
-        ).scalar_one_or_none()
-        if row is None:
-            counter = UsageCounter(
-                id=new_id("usg"),
-                user_id=user_id,
-                day=today(),
-                kind=kind,
-                count=n,
-                updated_at=now,
+        ).first()
+        is not None
+    )
+
+
+def _bump(db: OrmSession, user_id: str, kind: str, n: int, ceiling: int | None) -> int | None:
+    """Add n in one statement and return the new total, or None when nothing moved.
+
+    The addition happens inside the UPDATE, so two requests arriving together
+    each add to the value the other wrote instead of both reading the same old
+    number and losing an increment. The ceiling rides in the same statement, so
+    a request can never slip past it between a check and a write.
+
+    The row is checked first because an UPDATE that matches nothing still takes a
+    write lock, and on SQLite that lock would block the rest of the request.
+    """
+    if not _row_exists(db, user_id, kind):
+        return None
+    stmt = (
+        update(UsageCounter)
+        .where(
+            UsageCounter.user_id == user_id,
+            UsageCounter.day == today(),
+            UsageCounter.kind == kind,
+        )
+        .values(count=UsageCounter.count + n, updated_at=utc_ms())
+        .returning(UsageCounter.count)
+    )
+    if ceiling is not None:
+        stmt = stmt.where(UsageCounter.count + n <= ceiling)
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def _insert(db: OrmSession, user_id: str, kind: str, n: int) -> bool:
+    """Create today's row for this kind. False when another request got there first."""
+    try:
+        # A savepoint, not a full rollback: losing the race on the first insert
+        # must not discard work the caller already did in this transaction.
+        with db.begin_nested():
+            db.add(
+                UsageCounter(
+                    id=new_id("usg"),
+                    user_id=user_id,
+                    day=today(),
+                    kind=kind,
+                    count=n,
+                    updated_at=utc_ms(),
+                )
             )
-            try:
-                # A savepoint, not a full rollback: losing the race on the first
-                # insert must not discard work the caller already did in this
-                # transaction.
-                with db.begin_nested():
-                    db.add(counter)
-                    db.flush()
-                return n
-            except IntegrityError:
-                if attempt == 2:
-                    raise
-                continue
-        row.count += n
-        row.updated_at = now
-        db.flush()
-        return row.count
-    raise RuntimeError("unreachable")
+            db.flush()
+        return True
+    except IntegrityError:
+        return False
+
+
+def touch_usage(db: OrmSession, user_id: str, kind: str, n: int = 1) -> int:
+    """Add n to today's counter for kind and return the new total."""
+    if not _row_exists(db, user_id, kind) and _insert(db, user_id, kind, n):
+        return n
+    new = _bump(db, user_id, kind, n, None)
+    if new is None:
+        raise RuntimeError("quota counter could not be written")
+    return new
+
+
+def _consume(db: OrmSession, user_id: str, kind: str, limit: int) -> int | None:
+    """Take one unit under the ceiling atomically, or None when it is reached."""
+    if quota_used(db, user_id, kind) >= limit:
+        return None
+    if not _row_exists(db, user_id, kind) and _insert(db, user_id, kind, 1):
+        return 1
+    return _bump(db, user_id, kind, 1, limit)
+
+
+# What each quota kind is called to the user, so no ceiling message leaks an
+# English key like "chat".
+KIND_LABELS = {
+    "chat": "الرسايل",
+    "tts": "الصوت",
+    "image": "الصور",
+    "search": "البحث",
+    "file": "الملفات",
+    "video": "الفيديوهات",
+    "send": "الرسايل",
+}
 
 
 class QuotaExceeded(RuntimeError):
@@ -217,7 +270,9 @@ def spend_quota(db: OrmSession, user: User, kind: str) -> int:
         raise QuotaExceeded("الخدمة مشغولة دلوقتي. جرّب بعد شوية.")
     used = quota_used(db, user.id, kind)
     if used >= limit:
-        raise QuotaExceeded(f"وصلت لحد {kind} النهاردة. جرّب تاني بكرة.")
+        raise QuotaExceeded(
+            f"وصلت لحد {KIND_LABELS.get(kind, kind)} النهاردة. جرّب تاني بكرة."
+        )
     return touch_usage(db, user.id, kind)
 
 

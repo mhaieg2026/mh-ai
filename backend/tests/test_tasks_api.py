@@ -79,66 +79,24 @@ def test_task_runs_to_done(monkeypatch):
     assert done["steps"][0]["tool"] == "now"
 
 
-def test_sensitive_tool_waits_for_approval_then_runs(monkeypatch):
-    calls = {"n": 0}
+def test_closed_tool_fails_before_any_approval(monkeypatch):
+    """Sending is closed in phase 1: no approval for something that cannot run."""
 
     def fake_decide(*, system, messages, tools, timeout_s):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return ModelReply(
-                tool_name="send_message",
-                tool_args={"channel": "whatsapp", "to": "201000000000", "body": "الدولار 54.40"},
-            )
-        return ModelReply(text="تمام، بعت.")
+        return ModelReply(
+            tool_name="send_message",
+            tool_args={"channel": "whatsapp", "to": "201000000000", "body": "الدولار 54.40"},
+        )
 
     monkeypatch.setattr(ai, "decide", fake_decide)
     headers = bearer("approve")
     r = client.post("/api/tasks", json={"goal": "ابعتلي سعر الدولار واتساب"}, headers=headers)
     task_id = r.json()["task_id"]
 
-    waiting = wait_for(task_id, headers, {"waiting_approval", "done", "failed"})
-    assert waiting["status"] == "waiting_approval", waiting
-    assert waiting["approval"]["action"] == "send_message"
-    assert "54.40" in waiting["approval"]["summary"]
-
-    listed = client.get("/api/approvals", headers=headers).json()["approvals"]
-    assert any(a["id"] == waiting["approval"]["id"] for a in listed)
-
-    decided = client.post(
-        f"/api/approvals/{waiting['approval']['id']}", json={"decision": "approve"}, headers=headers
-    )
-    assert decided.status_code == 200, decided.text
-
-    # The action itself is closed on purpose in phase 1: the task must fail with
-    # the honest message, never pretend it sent something.
-    after = wait_for(task_id, headers, {"failed", "done"})
-    assert after["status"] == "failed"
-    assert "الإرسال مش متظبط" in (after["error"] or "")
-
-
-def test_approval_can_be_rejected(monkeypatch):
-    calls = {"n": 0}
-
-    def fake_decide(*, system, messages, tools, timeout_s):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return ModelReply(
-                tool_name="send_message",
-                tool_args={"channel": "email", "to": "a@b.c", "body": "نص"},
-            )
-        return ModelReply(text="خلاص.")
-
-    monkeypatch.setattr(ai, "decide", fake_decide)
-    headers = bearer("reject")
-    task_id = client.post("/api/tasks", json={"goal": "ابعت إيميل"}, headers=headers).json()["task_id"]
-    waiting = wait_for(task_id, headers, {"waiting_approval", "done", "failed"})
-    approval_id = waiting["approval"]["id"]
-
-    r = client.post(f"/api/approvals/{approval_id}", json={"decision": "reject"}, headers=headers)
-    assert r.status_code == 200
-    after = wait_for(task_id, headers, {"failed", "done"})
-    assert after["status"] == "failed"
-    assert "رفضت" in (after["error"] or "")
+    after = wait_for(task_id, headers, {"failed", "done", "waiting_approval"})
+    assert after["status"] == "failed", after
+    assert "مش متاحة" in (after["error"] or "")
+    assert client.get("/api/approvals", headers=headers).json()["approvals"] == []
 
 
 def test_a_task_belongs_to_its_owner(monkeypatch):

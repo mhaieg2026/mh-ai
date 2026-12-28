@@ -354,3 +354,13 @@ def test_failed_verifications_are_capped_across_the_task(env):
     assert task.status == "failed"
     assert len(calls) == 3  # three failed verifications, then stop
     assert "التحقق" in (task.error or "")
+
+
+def test_plain_text_unwraps_the_envelope_and_drops_markdown():
+    """What the user reads is the answer, not the JSON or the asterisks."""
+    from app.agent import plain_text
+
+    assert plain_text('{"answer": "الدولار ٥٣.٨٣ جنيه"}') == "الدولار ٥٣.٨٣ جنيه"
+    assert plain_text("**الخلاصة**\n## تفاصيل\n- نقطة") == "الخلاصة\nتفاصيل\n- نقطة"
+    assert plain_text("```\nنص الكود\n```") == "نص الكود"   # fences never reach the user
+    assert "`" not in plain_text("شوف `الكود` ده")

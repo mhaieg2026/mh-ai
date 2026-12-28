@@ -9,6 +9,7 @@ call.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
@@ -23,6 +24,32 @@ from .tools.registry import ToolRegistry, ToolResult
 FINAL_STATUSES = frozenset({"done", "failed", "canceled"})
 MAX_ATTEMPTS = 3  # one try plus two retries for the same (tool, args)
 MAX_FAILED_VERIFIES = 3  # failed verifications across the whole task
+
+_BOLD = re.compile(r"\*\*(.+?)\*\*", re.S)
+_HEADING = re.compile(r"^#{1,6}\s*", re.M)
+_FENCE = re.compile(r"```[A-Za-z0-9_+-]*\n?")
+
+
+def plain_text(text: str) -> str:
+    """The answer as the user reads it: no JSON envelope, no markdown marks."""
+    out = (text or "").strip()
+    if out.startswith("{") and out.endswith("}"):
+        try:
+            data = json.loads(out)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            for key in ("answer", "text", "result", "message"):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip():
+                    out = value.strip()
+                    break
+    out = _FENCE.sub("", out)
+    out = _BOLD.sub(r"\1", out)
+    out = _HEADING.sub("", out)
+    out = out.replace("`", "")
+    return out.strip()
+
 
 DEFAULT_SYSTEM = (
     "إنت وكيل شخصي بيشتغل لصاحب الحساب. خطّط قبل أي أداة، ونفّذ خطوة واحدة في المرة، "
@@ -255,6 +282,12 @@ class AgentLoop:
         if self._attempts(task_id, name, args_hash) >= MAX_ATTEMPTS:
             return self._fail(task_id, f"الوكيل بيكرر نفس الخطوة «{name}» من غير نتيجة، فوقفته.")
 
+        if spec is not None and not spec.available:
+            return self._fail(
+                task_id,
+                f"«{name}» مش متاحة دلوقتي، فمش هطلب منك توافق على حاجة مش هتتنفذ.",
+            )
+
         step_id = self._add_step(task_id, kind="tool", tool=name, args=args, args_hash=args_hash)
 
         if spec is not None and spec.sensitive:
@@ -408,6 +441,7 @@ class AgentLoop:
             db.close()
 
     def _finish(self, task_id: str, answer: str) -> Task:
+        answer = plain_text(answer) or "خلصت."
         db = self.session_factory()
         try:
             db.execute(

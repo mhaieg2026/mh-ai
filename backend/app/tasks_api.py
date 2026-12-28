@@ -40,6 +40,19 @@ from .tools.registry import ToolRegistry, register_default_tools
 
 log = logging.getLogger("mh_ai.tasks")
 
+# Why an approval could not move, in the user's language: the state names are
+# internal, so they never reach the screen.
+APPROVAL_REASONS = {
+    "not_found": "الموافقة دي مش موجودة.",
+    "not_pending": "الموافقة دي اتقررت خلاص.",
+    "expired": "الموافقة دي انتهت مدتها، ابعت الطلب تاني.",
+    "not_approved": "الموافقة دي متأكدش عليها.",
+    "already_consumed": "الموافقة دي اتنفذت خلاص، مش هتتنفذ تاني.",
+    "step_mismatch": "الخطوة اتغيرت بعد الموافقة، فمش هينفذ حاجة مش موافق عليها.",
+    "args_mismatch": "تفاصيل الإجراء اتغيرت بعد الموافقة، فمش هينفذ حاجة مش موافق عليها.",
+}
+
+
 router = APIRouter(prefix="/api", tags=["tasks"])
 
 MAX_GOAL_CHARS = 2000
@@ -358,9 +371,8 @@ def decide_approval(
             else:
                 approvals.reject(db, approval_id, user.id)
         except approvals.ApprovalStateError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"مش قادر أنفذ القرار: {exc.reason}"
-            ) from exc
+            reason = APPROVAL_REASONS.get(exc.reason, "الموافقة اتغيرت، حدّث الصفحة وجرّب تاني.")
+            raise HTTPException(status_code=409, detail=f"مش قادر أنفذ القرار: {reason}") from exc
         task_id = row.task_id
         status = row.status
     finally:
