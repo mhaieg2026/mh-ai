@@ -28,8 +28,10 @@ from .config import settings
 log = logging.getLogger("mh_ai.voice")
 
 TTS_MODELS = ("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
-TTS_VOICES = ("Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr")
-DEFAULT_VOICE = "Kore"
+TTS_VOICES = ("Achird", "Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr")
+DEFAULT_VOICE = "Achird"   # picked by Mohamed from samples (Dec 28, 2026)
+# Fallback only, used when Gemini TTS fails: Microsoft's Egyptian voices.
+EDGE_FALLBACK_VOICE = "ar-EG-ShakirNeural"
 
 # Style hint: the model otherwise drifts into MSA even when the text is Egyptian.
 TTS_STYLE = (
@@ -88,15 +90,37 @@ def _gemini_models() -> list[str]:
     return out
 
 
-async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str]:
-    """Return (wav_bytes, voice_name)."""
+async def _edge_tts(text: str) -> bytes | None:
+    """Free fallback: Microsoft's ar-EG neural voice, no key needed."""
+    try:
+        import edge_tts  # optional dependency
+    except ImportError:
+        return None
+    try:
+        comm = edge_tts.Communicate(text, EDGE_FALLBACK_VOICE)
+        buf = io.BytesIO()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                buf.write(chunk["data"])
+        data = buf.getvalue()
+        return data if len(data) > 2000 else None
+    except Exception as exc:
+        log.warning("edge-tts fallback failed: %s", exc)
+        return None
+
+
+async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, str]:
+    """Return (audio_bytes, voice_name, mime_type)."""
     key = settings.gemini_api_key
-    if not key:
-        raise VoiceError("الصوت مش متاح دلوقتي: مفتاح Gemini مش مضبوط على السيرفر.")
     spoken = clean_for_speech(text)
     if not spoken:
         raise VoiceError("مفيش كلام أقدر أقراه.")
 
+    if not key:
+        mp3 = await _edge_tts(spoken)
+        if mp3:
+            return mp3, f"edge:{EDGE_FALLBACK_VOICE}", "audio/mpeg"
+        raise VoiceError("الصوت مش متاح دلوقتي: مفتاح Gemini مش مضبوط على السيرفر.")
     name = voice if voice in TTS_VOICES else DEFAULT_VOICE
     body = {
         "contents": [{"parts": [{"text": TTS_STYLE + spoken}]}],
@@ -130,11 +154,14 @@ async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str]:
                 if not pcm:
                     errors.append(f"{model}: empty audio")
                     continue
-                return _pcm_to_wav(pcm), name
+                return _pcm_to_wav(pcm), name, "audio/wav"
             if r.status_code in (401, 403):
                 raise VoiceError("الصوت مش متاح دلوقتي: مفتاح Gemini مرفوض.")
             errors.append(f"{model}: {r.status_code} {r.text[:120]}")
-    log.warning("TTS failed: %s", " | ".join(errors))
+    log.warning("Gemini TTS failed: %s", " | ".join(errors))
+    mp3 = await _edge_tts(spoken)
+    if mp3:
+        return mp3, f"edge:{EDGE_FALLBACK_VOICE}", "audio/mpeg"
     raise VoiceError("معلش، الصوت مش راضي يتولد دلوقتي. جرّب تاني بعد شوية.")
 
 
