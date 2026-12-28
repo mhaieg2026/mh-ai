@@ -23,6 +23,10 @@ import logging
 import re
 import time
 import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -53,6 +57,30 @@ SEARX_INSTANCES = (
 
 MAX_RESULTS = 12
 MAX_QUERY_CHARS = 400
+
+CAIRO = ZoneInfo("Africa/Cairo")
+
+# The Central Bank of Egypt publishes the official rates on one page. It is the
+# authority for "what is the dollar today", so it is read before anything else.
+CBE_URL = "https://www.cbe.org.eg/en/economic-research/statistics/exchange-rates"
+CURRENCY_NAMES = {
+    "دولار": "US Dollar",
+    "يورو": "Euro",
+    "استرليني": "Pound Sterling",
+    "استرلينى": "Pound Sterling",
+    "ريال": "Saudi Riyal",
+    "درهم": "UAE Dirham",
+    "دينار": "Kuwaiti Dinar",
+    "فرنك": "Swiss Franc",
+    "ين": "Japanese Yen",
+}
+PRICE_WORDS = re.compile(
+    r"سعر|أسعار|اسعار|بكام|سعر الصرف|الدولار|اليورو|الذهب|الفضة|ريال|درهم|دينار|فرنك|"
+    r"\bprice\b|\brate\b|exchange rate",
+    re.I,
+)
+NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+NEWS_MAX_AGE_HOURS = 48
 
 
 class SearchError(Exception):
@@ -207,6 +235,115 @@ async def _duckduckgo(query: str, limit: int, client: httpx.AsyncClient) -> list
     return [item for item in out if item["url"] and item["title"]]
 
 
+def _is_price_query(text: str) -> bool:
+    """Is the user asking for a price or a rate (something that goes stale)?"""
+    return bool(PRICE_WORDS.search(text or ""))
+
+
+def _has_number(text: str) -> bool:
+    return bool(NUMBER.search(text or ""))
+
+
+def _parse_cbe(html_text: str) -> tuple[list[dict], str]:
+    """Read the official rate table: (rows, last updated)."""
+    rows: list[dict] = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", html_text or "", re.S | re.I):
+        cells = [
+            re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", cell)).strip()
+            for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S | re.I)
+        ]
+        if len(cells) < 3:
+            continue
+        name, buy, sell = cells[0], cells[1], cells[2]
+        if not name or not NUMBER.search(buy) or not NUMBER.search(sell):
+            continue
+        rows.append({"name": name, "buy": buy, "sell": sell})
+    updated = ""
+    found = re.search(r"Last Updated:?\s*([0-9]{1,2}\s+\w{3,9}\s+[0-9]{4})", html_text or "", re.I)
+    if found:
+        updated = found.group(1)
+    return rows, updated
+
+
+async def _cbe_rates(query: str, client: httpx.AsyncClient) -> list[dict]:
+    """The Central Bank's official rate for the currency the question is about."""
+    res = await client.get(CBE_URL, headers={"User-Agent": WIKI_UA})
+    if res.status_code != 200:
+        raise RuntimeError(f"cbe HTTP {res.status_code}")
+    rows, updated = _parse_cbe(res.text)
+    if not rows:
+        raise RuntimeError("cbe table not readable")
+    wanted = next((name for word, name in CURRENCY_NAMES.items() if word in query), None)
+    picked = [row for row in rows if wanted and wanted.lower() in row["name"].lower()]
+    if not picked:
+        picked = rows[:1]
+    out: list[dict] = []
+    for row in picked[:2]:
+        out.append(
+            {
+                "title": f"سعر {row['name']} الرسمي (البنك المركزي المصري)",
+                "url": CBE_URL,
+                "snippet": f"شراء {row['buy']} — بيع {row['sell']} جنيه"
+                + (f" (آخر تحديث {updated})" if updated else ""),
+                "source": "cbe",
+                "published_at": updated or None,
+            }
+        )
+    return out
+
+
+def _parse_news(
+    xml_text: str, max_age_hours: int = NEWS_MAX_AGE_HOURS, now: datetime | None = None
+) -> list[dict]:
+    """Read a Google News RSS feed, dropping anything older than the window."""
+    moment = now or datetime.now(timezone.utc)
+    try:
+        root = ET.fromstring(xml_text)
+    except Exception:
+        return []
+    out: list[dict] = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        published = (item.findtext("pubDate") or "").strip()
+        source = (item.findtext("source") or "").strip()
+        if not title or not link:
+            continue
+        when: datetime | None = None
+        try:
+            when = parsedate_to_datetime(published)
+        except Exception:
+            when = None
+        if when is not None:
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if (moment - when).total_seconds() / 3600 > max_age_hours:
+                continue
+        out.append(
+            {
+                "title": title,
+                "url": link,
+                "snippet": (f"{source} — " if source else "") + published,
+                "source": "news",
+                "published_at": when.isoformat() if when else None,
+            }
+        )
+    return out
+
+
+async def _google_news(
+    query: str, limit: int, client: httpx.AsyncClient, max_age_hours: int = NEWS_MAX_AGE_HOURS
+) -> list[dict]:
+    """Recent news for a query, filtered to the last `max_age_hours`."""
+    params = {"q": query, "hl": "ar", "gl": "EG", "ceid": "EG:ar"}
+    res = await client.get(
+        "https://news.google.com/rss/search", params=params, headers={"User-Agent": UA}
+    )
+    if res.status_code != 200:
+        raise RuntimeError(f"news HTTP {res.status_code}")
+    return _parse_news(res.text, max_age_hours)[:limit]
+
+
 def _domain(url: str) -> str:
     try:
         host = urllib.parse.urlparse(url).netloc.lower()
@@ -271,6 +408,7 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
     limit = max(1, min(MAX_RESULTS, int(limit or 8)))
 
     started = time.monotonic()
+    price = _is_price_query(text)
     providers: dict[str, object] = {}
     async with httpx.AsyncClient(timeout=25, follow_redirects=True) as client:
         jobs = {
@@ -278,9 +416,17 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
             "wikipedia": _wikipedia(text, limit, client),
             "duckduckgo": _duckduckgo(text, limit, client),
         }
+        if price:
+            # Prices go stale, so a price question also asks the official source
+            # and the last two days of news, and the query carries the year.
+            year = datetime.now(CAIRO).year
+            jobs["cbe"] = _cbe_rates(text, client)
+            jobs["news"] = _google_news(f"{text} {year}", limit, client)
         settled = await asyncio.gather(*jobs.values(), return_exceptions=True)
 
-    found: dict[str, list[dict]] = {"web": [], "wikipedia": [], "duckduckgo": []}
+    found: dict[str, list[dict]] = {
+        "web": [], "wikipedia": [], "duckduckgo": [], "cbe": [], "news": []
+    }
     for name, outcome in zip(jobs.keys(), settled):
         if isinstance(outcome, Exception):
             providers[name] = f"error: {outcome}"
@@ -289,15 +435,19 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         providers[name] = len(outcome)
         found[name] = outcome
 
-    # Keep room for Wikipedia and the instant answer: they carry the summary and
-    # the picture, which plain web links do not.
+    # Official rates first, then the freshest news, then the web and Wikipedia.
+    official = found["cbe"][:2]
+    news_keep = min(3, len(found["news"])) if price else 0
     ddg_keep = min(1, len(found["duckduckgo"]))
-    wiki_keep = min(3, len(found["wikipedia"]), max(0, limit - ddg_keep))
-    web_keep = max(0, limit - wiki_keep - ddg_keep)
+    wiki_keep = min(3, len(found["wikipedia"]), max(0, limit - ddg_keep - news_keep))
+    web_keep = max(0, limit - wiki_keep - ddg_keep - news_keep - len(official))
     groups = [
+        official,
+        found["news"][:news_keep],
         found["web"][:web_keep],
         found["wikipedia"][:wiki_keep],
         found["duckduckgo"][:ddg_keep],
+        found["news"][news_keep:],
         found["web"][web_keep:],
         found["wikipedia"][wiki_keep:],
         found["duckduckgo"][ddg_keep:],
@@ -321,7 +471,31 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         (item["snippet"] for item in results if item["source"] == "duckduckgo" and len(item["snippet"]) > 80),
         "",
     )
-    answer = await _answer(text, results, summary)
+
+    if price:
+        # A price question needs a number. If the official rate is there it is
+        # the answer, word for word; if nothing carries a number, say so instead
+        # of dressing up an old article as today's price.
+        official_item = next((item for item in results if item.get("source") == "cbe"), None)
+        if official_item is not None:
+            answer = official_item["snippet"] + ". الرقم ده رسمي من البنك المركزي المصري."
+        elif not any(_has_number(item.get("snippet") or "") for item in results):
+            return {
+                "query": text,
+                "lang": lang or _lang(text),
+                "answer": "مالقيتش سعر محدّث دلوقتي. الأرقام اللي لقيتها قديمة أو مش من مصدر موثوق، "
+                "فمش هقولك رقم مش مضمون — جرّب تسأل تاني بعد شوية.",
+                "results": results[:limit],
+                "summary": "",
+                "sources": [item["url"] for item in results[:3]],
+                "providers": providers,
+                "filtered_out": dropped,
+                "took_ms": int((time.monotonic() - started) * 1000),
+            }
+        else:
+            answer = await _answer(text, results, summary)
+    else:
+        answer = await _answer(text, results, summary)
     return {
         "query": text,
         "lang": lang or _lang(text),

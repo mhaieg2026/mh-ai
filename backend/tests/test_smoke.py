@@ -196,3 +196,91 @@ def test_image_size_is_read_from_the_bytes():
     )
     assert image_size(png) == (768, 512)
     assert image_size(b"not an image") is None
+
+
+def test_price_question_prefers_the_official_rate(monkeypatch):
+    """A price question gets the Central Bank's number, not an old article."""
+    from app import search as search_mod
+
+    table = (
+        "<table><tr><th>Currency</th><th>Buy</th><th>Sell</th></tr>"
+        "<tr><td>US Dollar</td><td>53.8320</td><td>53.9320</td></tr>"
+        "<tr><td>Euro</td><td>57.43</td><td>57.76</td></tr></table>"
+        " Last Updated: 28 Dec 2026"
+    )
+
+    async def fake_cbe(query, client):
+        rows, updated = search_mod._parse_cbe(table)
+        row = rows[0]
+        return [
+            {
+                "title": "سعر US Dollar الرسمي (البنك المركزي المصري)",
+                "url": search_mod.CBE_URL,
+                "snippet": f"شراء {row['buy']} — بيع {row['sell']} جنيه (آخر تحديث {updated})",
+                "source": "cbe",
+                "published_at": updated,
+            }
+        ]
+
+    async def nothing(*a, **k):
+        return []
+
+    monkeypatch.setattr(search_mod, "_cbe_rates", fake_cbe)
+    monkeypatch.setattr(search_mod, "_google_news", nothing)
+    monkeypatch.setattr(search_mod, "_searx", nothing)
+    monkeypatch.setattr(search_mod, "_wikipedia", nothing)
+    monkeypatch.setattr(search_mod, "_duckduckgo", nothing)
+    monkeypatch.setattr(search_mod, "_answer", nothing)
+
+    import asyncio
+
+    data = asyncio.run(search_mod.web_search("سعر الدولار النهاردة"))
+    assert "53.8320" in data["answer"]
+    assert "البنك المركزي" in data["answer"]
+    assert data["results"][0]["source"] == "cbe"
+
+
+def test_price_question_without_a_fresh_number_says_so(monkeypatch):
+    from app import search as search_mod
+
+    async def nothing(*a, **k):
+        return []
+
+    async def stale_web(query, limit, client):
+        return [
+            {
+                "title": "سعر الدولار في 2017",
+                "url": "https://example.com/old",
+                "snippet": "تقرير قديم عن الأسعار",
+                "source": "web",
+            }
+        ]
+
+    monkeypatch.setattr(search_mod, "_cbe_rates", nothing)
+    monkeypatch.setattr(search_mod, "_google_news", nothing)
+    monkeypatch.setattr(search_mod, "_searx", stale_web)
+    monkeypatch.setattr(search_mod, "_wikipedia", nothing)
+    monkeypatch.setattr(search_mod, "_duckduckgo", nothing)
+
+    import asyncio
+
+    data = asyncio.run(search_mod.web_search("سعر الدولار النهاردة"))
+    assert "مالقيتش سعر محدّث" in data["answer"]
+
+
+def test_news_older_than_the_window_is_dropped():
+    from datetime import datetime, timedelta, timezone
+
+    from app.search import _parse_news
+
+    now = datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc)
+    fresh = (now - timedelta(hours=5)).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    old = (now - timedelta(days=30)).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    xml = f"""<rss><channel>
+      <item><title>سعر الدولار النهاردة</title><link>https://news.example/a</link>
+        <pubDate>{fresh}</pubDate><source>موقع</source></item>
+      <item><title>خبر قديم</title><link>https://news.example/b</link>
+        <pubDate>{old}</pubDate><source>موقع</source></item>
+    </channel></rss>"""
+    items = _parse_news(xml, max_age_hours=48, now=now)
+    assert [item["url"] for item in items] == ["https://news.example/a"]
