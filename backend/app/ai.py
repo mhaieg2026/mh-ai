@@ -18,6 +18,8 @@ pollinations  Keyless free text API (anonymous tier: 1 reply / 45s). Last resort
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -54,9 +56,9 @@ def now_block() -> str:
     )
 
 
-def system_prompt_now(extra: str | None = None) -> str:
-    """SYSTEM_PROMPT + the live clock + any per-request instructions."""
-    parts = [SYSTEM_PROMPT, now_block()]
+def system_prompt_now(extra: str | None = None, base: str | None = None) -> str:
+    """The system prompt: a base (default SYSTEM_PROMPT), the live clock, extras."""
+    parts = [base or SYSTEM_PROMPT, now_block()]
     if extra and extra.strip():
         parts.append("## تعليمات إضافية للمحادثة دي\n" + extra.strip())
     return "\n\n".join(parts)
@@ -131,7 +133,11 @@ def _key_for(p: Provider) -> str:
 
 
 async def _gemini_call(
-    p: Provider, text: str, history: list[dict[str, str]] | None, extra: str | None = None
+    p: Provider,
+    text: str,
+    history: list[dict[str, str]] | None,
+    extra: str | None = None,
+    system: str | None = None,
 ) -> str:
     key = _key_for(p)
     if not key:
@@ -142,7 +148,7 @@ async def _gemini_call(
     ]
     contents.append({"role": "user", "parts": [{"text": text}]})
     body = {
-        "system_instruction": {"parts": [{"text": system_prompt_now(extra)}]},
+        "system_instruction": {"parts": [{"text": system_prompt_now(extra, system)}]},
         "contents": contents,
         "generationConfig": {"temperature": 0.7, "maxOutputTokens": 800},
     }
@@ -178,12 +184,16 @@ async def _gemini_call(
 
 
 async def _openai_call(
-    p: Provider, text: str, history: list[dict[str, str]] | None, extra: str | None = None
+    p: Provider,
+    text: str,
+    history: list[dict[str, str]] | None,
+    extra: str | None = None,
+    system: str | None = None,
 ) -> str:
     key = _key_for(p)
     if not key:
         raise AIError(f"missing API key ({p.key_setting})")
-    messages = [{"role": "system", "content": system_prompt_now(extra)}]
+    messages = [{"role": "system", "content": system_prompt_now(extra, system)}]
     messages += [{"role": m["role"], "content": m["content"]} for m in (history or [])]
     messages.append({"role": "user", "content": text})
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -216,9 +226,13 @@ async def _openai_call(
 
 
 async def _pollinations_call(
-    p: Provider, text: str, history: list[dict[str, str]] | None, extra: str | None = None
+    p: Provider,
+    text: str,
+    history: list[dict[str, str]] | None,
+    extra: str | None = None,
+    system: str | None = None,
 ) -> str:
-    messages = [{"role": "system", "content": system_prompt_now(extra)}]
+    messages = [{"role": "system", "content": system_prompt_now(extra, system)}]
     messages += [{"role": m["role"], "content": m["content"]} for m in (history or [])]
     messages.append({"role": "user", "content": text})
     payload = {"model": _models_for(p)[0], "messages": messages, "private": True}
@@ -270,6 +284,7 @@ async def generate_reply(
     text: str,
     history: list[dict[str, str]] | None = None,
     extra: str | None = None,
+    system: str | None = None,
 ) -> tuple[str, str]:
     """Return (reply, provider_used). Walks the provider chain until one answers.
 
@@ -283,9 +298,113 @@ async def generate_reply(
             errors.append(f"{name}: unknown provider")
             continue
         try:
-            reply = await _CALLERS[provider.kind](provider, text, history, extra)
+            reply = await _CALLERS[provider.kind](provider, text, history, extra, system)
             return reply, provider.name
         except Exception as exc:
             errors.append(f"{name}: {exc}")
             log.warning("AI provider %s failed: %s", name, exc)
     raise AIError("; ".join(errors) or "no AI provider configured")
+
+
+# --------------------------------------------------------------------------
+# The agent loop's seam: one decision (a tool call or a final answer).
+# --------------------------------------------------------------------------
+
+@dataclass
+class ModelDecision:
+    """One model turn, in the shape agent.ModelReply expects (structural match)."""
+
+    text: str | None = None
+    tool_name: str | None = None
+    tool_args: dict | None = None
+    tokens_in: int = 0
+    tokens_out: int = 0
+    provider: str | None = None
+    model: str | None = None
+
+
+DECIDE_RULES = """\
+إنت بتشتغل جوه حلقة وكيل. في كل دور لازم تختار حاجة واحدة بس:
+- لو محتاج أداة، رد بـJSON بس بالشكل ده: {"tool": "اسم_الأداة", "args": {...}}
+- لو خلصت ومفيش أداة محتاجة، رد بـJSON بس بالشكل ده: {"answer": "الرد النهائي للمستخدم"}
+ممنوع أي كلام حوالين الـJSON، وممنوع تخترع أداة مش في القائمة.
+"""
+
+
+def _tools_block(tools: list[dict]) -> str:
+    """A compact, provider-agnostic description of the available tools."""
+    lines = ["الأدوات المتاحة:"]
+    for tool in tools or []:
+        name = tool.get("name", "")
+        desc = tool.get("description", "")
+        params = tool.get("parameters") or {}
+        props = params.get("properties") or {}
+        required = params.get("required") or []
+        fields = []
+        for key, spec in props.items():
+            kind = spec.get("type", "any")
+            mark = "" if key in required else "؟"
+            fields.append(f"{key}{mark}:{kind}")
+        lines.append(f"- {name}: {desc} | المعاملات: " + (", ".join(fields) or "مفيش"))
+    return "\n".join(lines)
+
+
+def parse_decision(raw: str, provider: str | None = None) -> ModelDecision:
+    """Read the model's JSON turn; anything else is treated as a plain answer."""
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            tool = data.get("tool") or data.get("tool_name")
+            if isinstance(tool, str) and tool.strip():
+                args = data.get("args") or data.get("arguments") or {}
+                if not isinstance(args, dict):
+                    args = {}
+                return ModelDecision(tool_name=tool.strip(), tool_args=args, provider=provider)
+            answer = data.get("answer") or data.get("text")
+            if isinstance(answer, str) and answer.strip():
+                return ModelDecision(text=answer.strip(), provider=provider)
+    return ModelDecision(text=text or None, provider=provider)
+
+
+async def decide_async(
+    *, system: str, messages: list[dict], tools: list[dict], timeout_s: float = 45.0
+) -> ModelDecision:
+    """One model turn for the agent loop, through the same provider chain."""
+    history = [
+        {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+        for m in (messages or [])[:-1]
+    ]
+    text = str((messages or [{}])[-1].get("content") or "")
+    extra = DECIDE_RULES + ("\n\n" + _tools_block(tools) if tools else "")
+    raw, provider = await generate_reply(text, history, extra=extra, system=system)
+    return parse_decision(raw, provider)
+
+
+def decide(
+    *, system: str, messages: list[dict], tools: list[dict], timeout_s: float = 45.0
+) -> ModelDecision:
+    """Blocking version for agent.AgentLoop, which runs in a worker thread.
+
+    Safe from inside a running event loop too: the coroutine is executed on its
+    own loop in a separate thread instead of raising "already running".
+    """
+
+    async def run() -> ModelDecision:
+        return await decide_async(system=system, messages=messages, tools=tools, timeout_s=timeout_s)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(run())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(run())).result(timeout=timeout_s + 10)

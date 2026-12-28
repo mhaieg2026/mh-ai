@@ -135,6 +135,12 @@ Index("idx_tasks_lease", Task.lease_expires_at, sqlite_where=_LEASED, postgresql
 
 
 
+# TaskStep.status values the loop writes. "unknown" is a tool whose effect could
+# not be confirmed (a timeout mid-action): the step must never be retried, and
+# the task says so instead of pretending it failed cleanly.
+STEP_STATUSES = ("pending", "ok", "error", "skipped", "unknown")
+
+
 class TaskStep(Base):
     __tablename__ = "task_steps"
     __table_args__ = (UniqueConstraint("task_id", "idx"),)
