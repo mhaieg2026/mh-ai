@@ -122,26 +122,46 @@ def main() -> int:
         results.append(("tool step verified", steps[0].status == "ok", steps[0].status))
 
         # The approval gate: create -> approve -> consume once, then refuse a replay.
+        # Postgres enforces the foreign key from approvals to task_steps, so the
+        # step has to be a real row (SQLite in the unit tests let that slide).
+        from app.db import new_id
+
+        payload = {"channel": "whatsapp", "to": "x", "body": "y"}
+        args_hash = approvals.canonical_args_hash(payload)
         db = session_factory()
+        step = TaskStep(
+            id=new_id("stp"),
+            task_id=task.id,
+            idx=99,
+            kind="tool",
+            tool="send_message",
+            args=payload,
+            args_hash=args_hash,
+            status="pending",
+            idempotency_key=f"{task.id}:99",
+            started_at=0,
+        )
+        db.add(step)
+        db.commit()
         approval = approvals.create(
             db,
             user_id="usr_pgcheck",
             task_id=task.id,
-            step_id="stp_pgcheck",
+            step_id=step.id,
             action="send_message",
             summary="هبعت رسالة واتساب",
-            payload={"channel": "whatsapp", "to": "x", "body": "y"},
-            idempotency_key=f"{task.id}:stp_pgcheck",
+            payload=payload,
+            idempotency_key=f"{task.id}:{step.id}",
         )
         approvals.approve(db, approval.id, "usr_pgcheck")
-        args_hash = approvals.canonical_args_hash({"channel": "whatsapp", "to": "x", "body": "y"})
-        approvals.consume(db, approval.id, step_id="stp_pgcheck", args_hash=args_hash)
+        approvals.consume(db, approval.id, step_id=step.id, args_hash=args_hash)
         replay_blocked = False
         try:
-            approvals.consume(db, approval.id, step_id="stp_pgcheck", args_hash=args_hash)
+            approvals.consume(db, approval.id, step_id=step.id, args_hash=args_hash)
         except approvals.ApprovalStateError:
             replay_blocked = True
         row = db.get(Approval, approval.id)
+        db.refresh(row)      # consume() used a bulk update, so the object is stale
         db.close()
         results.append(("approval consumed once", replay_blocked, "replay refused"))
         results.append(("approval row kept", row is not None and row.consumed_at is not None, ""))
