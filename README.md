@@ -1,11 +1,42 @@
 # MH AI — Starter Project
 
-A first runnable foundation for the MH AI product:
-- FastAPI backend with health check and Meta WhatsApp webhook verification.
-- WhatsApp message receiver with a safe placeholder response flow.
-- Flutter Android starter UI with the approved black/gold visual direction.
+MH AI is a personal assistant that runs as an app (PWA + Android APK) and answers in
+Egyptian Arabic. It is live today on a free host, with a real model behind it.
 
-This is a development starter, **not a production-ready service**. It does not include live Meta credentials, an AI provider key, payment processing, production storage, or a deployed server.
+**Live:** https://mh-ai-dd2a.onrender.com (Render Free, Gemini free tier)
+
+| What | Status |
+| --- | --- |
+| Chat in Egyptian Arabic (`/api/chat`) | works, with conversation history |
+| Voice: speech-to-text + spoken reply (`/api/voice`, `/api/tts`) | works, voice **Achird**; free tier allows ~10 TTS requests/day |
+| Files: PDF / Word / text / image -> extract, summarise, translate (`/api/file/*`) | works |
+| Images: AI generation + real photos (`/api/image`) | works (Gemini -> Pollinations -> Wikimedia) |
+| Web search with sources (`/api/search`) | works (SearXNG + Wikipedia + DuckDuckGo) |
+| Short video 1080x1920 (`/api/video`) | works; render runs on GitHub Actions, needs `GITHUB_TOKEN` |
+| WhatsApp Cloud API webhook | code ready, **no Meta credentials yet** |
+| Accounts, database, memory, tasks, approvals | **not built yet** - this is Phase 1, see `docs/` |
+
+The app is a single-user assistant right now: no accounts, no server-side storage, and
+the conversation lives on the device. Turning it into a personal agent (planner, tools,
+memory, approvals) is the phased plan in
+[`docs/تقرير_الفحص_وخطة_التنفيذ.md`](docs/تقرير_الفحص_وخطة_التنفيذ.md).
+
+`GET /health` reports the running version, the deployed commit and which capability is
+enabled - booleans only, never a key.
+
+```bash
+curl -s https://mh-ai-dd2a.onrender.com/health
+```
+
+## 0) Tests and CI
+
+```bash
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+cd backend && python -m pytest -q tests
+```
+
+`.github/workflows/ci.yml` runs a syntax check and the smoke tests on every push and
+pull request. The tests never call an AI provider and need no key.
 
 ## 1) Backend setup
 
@@ -39,7 +70,9 @@ flutter pub get
 flutter run
 ```
 
-The current UI is a visual starter. Chat and upload actions are not connected to the backend yet.
+The Flutter app talks to `/api/chat`; build it with
+`--dart-define=API_BASE=https://mh-ai-dd2a.onrender.com`. The PWA in `backend/app/static/`
+is the fuller client today (voice, images, search, files).
 
 ## 3) Required secrets
 

@@ -1,0 +1,71 @@
+# Render Blueprint — MH AI
+#
+# الهدف: النشر يبقى تلقائي مع كل دمج على main، ومفيش إعداد يتعمل باليد تاني.
+#
+# تنبيه مهم قبل الاستخدام:
+# الملف ده بيعرّف خدمة *جديدة*. الخدمة الحالية mh-ai-dd2a اتعملت من الداشبورد،
+# ومش بتتربط بالـBlueprint تلقائيًا. فطريقتين:
+#   (أ) الأسهل والأسرع (اللي أنصح بيها دلوقتي): من داشبورد Render →
+#       الخدمة mh-ai-dd2a → Settings → Build & Deploy → Auto-Deploy: Yes.
+#       ضغطة واحدة، وخلاص.
+#   (ب) الطريقة النضيفة على المدى الطويل: تعمل Blueprint من الملف ده،
+#       وتنقل الدومين للخدمة الجديدة، وتشيل القديمة.
+# استخدم (أ) النهاردة و(ب) بعد ما نستقر.
+#
+# ملاحظة: أسماء الحقول في Render بتتغير مع إصدارات الـspec. راجع
+# https://render.com/docs/blueprint-spec قبل التطبيق، وأي حقل مش معروف
+# بيتجاهله Render بصمت.
+
+services:
+  - type: web
+    name: mh-ai
+    runtime: python
+    plan: free
+    region: frankfurt          # أقرب منطقة لمصر (أقل زمن استجابة من oregon)
+    rootDir: backend
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeployTrigger: commit  # لو Render رفض الحقل ده، استخدم autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_FALLBACK_PROVIDERS
+        value: pollinations
+      - key: AI_MODEL
+        value: ""
+      - key: GITHUB_REPO
+        value: mhaieg2026/mh-ai
+      - key: GITHUB_BRANCH
+        value: main
+      - key: VIDEO_WORKFLOW
+        value: video.yml
+      - key: VIDEO_VOICE
+        value: Achird
+      # --- أسرار: sync: false معناها "تتحدد من الداشبورد، متتخزنش في الريبو" ---
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: VIDEO_API_KEY
+        sync: false
+      - key: PEXELS_API_KEY
+        sync: false
+      - key: UNSPLASH_ACCESS_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
