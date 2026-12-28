@@ -86,6 +86,20 @@
   #spk{background:none;border:0;color:var(--gold);font-size:15px;cursor:pointer;padding:2px 4px;line-height:1}
   #spk.off{color:#5c5d66}
   .err .bubble{background:#2A1B1B;border-color:#4A2A2A;color:#F0C9C5}
+  .filecard{display:flex;flex-direction:column;gap:8px}
+  .filecard .name{font-size:13.5px;color:var(--ivory)}
+  .filecard .acts{display:flex;gap:8px}
+  .filecard button{
+    background:var(--card2); border:1px solid var(--line); color:var(--ivory);
+    font-family:inherit; font-size:12.5px; padding:7px 11px; border-radius:10px; cursor:pointer;
+  }
+  .filecard button:active{background:#26272f}
+  .filecard button:disabled{opacity:.45}
+  #attach{
+    width:46px;height:46px;flex:0 0 auto;border-radius:50%;border:1px solid var(--line);cursor:pointer;
+    background:var(--card2);color:var(--gold);display:flex;align-items:center;justify-content:center;
+  }
+  #attach:disabled{opacity:.45;cursor:default}
   .tools{display:flex;gap:8px;padding:0 14px 8px}
   .tool{
     flex:1; display:flex; align-items:center; justify-content:center; gap:6px;
@@ -135,6 +149,12 @@
 
 <form id="f" autocomplete="off">
   <textarea id="msg" rows="1" placeholder="اكتب رسالتك…" enterkeyhint="send"></textarea>
+  <button id="attach" type="button" aria-label="ارفع ملف">
+    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+    </svg>
+  </button>
+  <input id="fileInput" type="file" accept=".pdf,.docx,.txt,.md,.csv,.json,image/*" hidden>
   <button id="mic" type="button" aria-label="تسجيل صوتي">
     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>
@@ -399,6 +419,64 @@ srchBtn.addEventListener('click', () => {
   if (!text) { addRow('اكتب اللي عايز تدور عليه في الخانة اللي تحت الأول، وبعدين دوس «بحث».', 'bot'); return; }
   input.value = ''; input.style.height = 'auto';
   runSearch(text);
+});
+
+/* ---------------- files: read, summarise, translate ---------------- */
+const attachBtn = document.getElementById('attach');
+const fileInput = document.getElementById('fileInput');
+
+function addFileCard(name, onPick){
+  const wrap = document.createElement('div');
+  wrap.className = 'filecard';
+  const label = document.createElement('div');
+  label.className = 'name';
+  label.textContent = '📄 ' + name;
+  wrap.appendChild(label);
+  const acts = document.createElement('div');
+  acts.className = 'acts';
+  const sum = document.createElement('button');
+  sum.type = 'button'; sum.textContent = 'لخّص';
+  const tr = document.createElement('button');
+  tr.type = 'button'; tr.textContent = 'ترجم للإنجليزي';
+  sum.onclick = () => { sum.disabled = tr.disabled = true; onPick('summarize'); };
+  tr.onclick = () => { sum.disabled = tr.disabled = true; onPick('translate'); };
+  acts.appendChild(sum); acts.appendChild(tr);
+  wrap.appendChild(acts);
+  addNodeRow(wrap);
+}
+
+async function sendFile(file, mode){
+  if (busy) return;
+  setBusy(true);
+  addTyping();
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    if (mode === 'translate') form.append('target', 'en');
+    const url = mode === 'translate' ? '/api/file/translate' : '/api/file/summarize';
+    const res = await fetch(url, { method: 'POST', body: form });
+    const data = await res.json().catch(() => ({}));
+    document.getElementById('typing')?.remove();
+    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+    const body = mode === 'translate' ? data.translation : data.summary;
+    addRow(body, 'bot');
+    history.push({role:'assistant', content: body});
+    save();
+  } catch (e) {
+    document.getElementById('typing')?.remove();
+    addRow(e.message || 'معلش، حصلت مشكلة في قراية الملف.', 'bot', 'err');
+  } finally {
+    setBusy(false);
+  }
+}
+
+attachBtn.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files && fileInput.files[0];
+  fileInput.value = '';
+  if (!file) return;
+  addRow('📄 ' + file.name, 'me');
+  addFileCard(file.name, mode => sendFile(file, mode));
 });
 
 /* ---------------- voice: mic (STT) + spoken replies (TTS) ---------------- */

@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from .ai import AIError, active_provider, generate_reply
 from .config import settings
+from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
 from .video import router as video_router
@@ -26,6 +27,9 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 # Images (free AI generation + real photos) and web search.
 app.include_router(images_router)
 app.include_router(search_router)
+
+# Files: read a PDF/Word/picture, summarise it, translate it.
+app.include_router(files_router)
 # Shorts: script + narration + photos, rendered by GitHub Actions.
 app.include_router(video_router)
 
