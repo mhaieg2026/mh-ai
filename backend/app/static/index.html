@@ -431,6 +431,23 @@ async function ensureToken(force){
   return token;
 }
 
+/* On the free plan the instance sleeps after a quiet period, and Render's edge
+   answers the first request with a 502/503 of its own while the app boots.
+   That is infrastructure, not the app: our own failures come back as JSON with
+   a detail, so a non-JSON 502/503 gets one automatic retry instead of an error
+   in the user's face. */
+async function gatewayNotReady(res){
+  if (res.status !== 502 && res.status !== 503) return false;
+  try {
+    const body = (await res.clone().text()).trim();
+    if (body.startsWith('{')) {
+      const data = JSON.parse(body);
+      if (data && data.detail) return false;
+    }
+  } catch(e){}
+  return true;
+}
+
 async function apiFetch(url, opts){
   opts = opts || {};
   if (!token) { try { await ensureToken(); } catch(e){} }
@@ -440,6 +457,10 @@ async function apiFetch(url, opts){
     await ensureToken(true);            /* stale or revoked token: get a new one once */
     const retry = Object.assign({}, opts.headers || {}, {'Authorization': 'Bearer ' + token});
     res = await fetch(url, Object.assign({}, opts, {headers: retry}));
+  }
+  if (await gatewayNotReady(res)){
+    await new Promise(r => setTimeout(r, 1500));
+    res = await fetch(url, Object.assign({}, opts, {headers}));
   }
   return res;
 }
