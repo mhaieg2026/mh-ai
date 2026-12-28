@@ -155,8 +155,8 @@ async def voice_turn(payload: VoiceIn):
     voice_name = None
     if payload.speak:
         try:
-            wav, voice_name = await synthesize(reply, payload.voice)
-            audio_out = base64.b64encode(wav).decode()
+            audio_bytes, voice_name, audio_mime = await synthesize(reply, payload.voice)
+            audio_out = base64.b64encode(audio_bytes).decode()
         except VoiceError as exc:
             # Text still goes back, so the app shows the reply without sound.
             log.warning("TTS failed for /api/voice: %s", exc)
@@ -166,7 +166,7 @@ async def voice_turn(payload: VoiceIn):
         "reply": reply,
         "provider": provider,
         "audio_b64": audio_out,
-        "audio_mime": "audio/wav" if audio_out else None,
+        "audio_mime": audio_mime if audio_out else None,
         "voice": voice_name,
     }
 
@@ -182,11 +182,11 @@ async def text_to_speech(payload: TTSIn):
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="text is required")
     try:
-        wav, _ = await synthesize(payload.text, payload.voice)
+        audio_bytes, _, audio_mime = await synthesize(payload.text, payload.voice)
     except VoiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return Response(
-        content=wav,
-        media_type="audio/wav",
-        headers={"Cache-Control": "no-store", "Content-Length": str(len(wav))},
+        content=audio_bytes,
+        media_type=audio_mime,
+        headers={"Cache-Control": "no-store", "Content-Length": str(len(audio_bytes))},
     )
