@@ -120,3 +120,29 @@ WhatsApp flow can be tested without Meta credentials. It also answers Meta's
    real host for production).
 4. Per-user quota and a queue, because the free AI tiers are small (20–500
    messages a day in total).
+
+## 6) Images and web search (v0.4, free and key-less)
+
+Two more app features, both on free services that need no API key, no account
+and no card:
+
+- **Images** — `GET /api/image?prompt=...` returns the picture itself (JPEG),
+  ready for an `<img src>`. `POST /api/image` with
+  `{"prompt": "...", "style": "ai" | "real"}` returns a link plus the provider.
+  AI pictures come from Pollinations; real photos come from Wikipedia /
+  Wikimedia Commons. An Arabic description is translated to English first,
+  because Pollinations renders English prompts far better. If the generator is
+  down or rate-limited, the same request answers with a real photo instead.
+- **Search** — `GET /api/search?q=...&limit=8` (or `POST /api/search`) returns
+  results with their source: `web` (SearXNG JSON API), `wikipedia` (article
+  intro, picture and link) and `duckduckgo` (instant answer). The sources run
+  in parallel; a dead provider is reported in `providers` and the rest answer.
+
+In the app: the two buttons above the message box — **صورة** (picture from the
+description) and **بحث** (search the web) — take whatever is typed in the box.
+
+```bash
+curl -s 'http://127.0.0.1:8000/api/search?q=من هو خوفو&limit=5'
+curl -s -o out.jpg 'http://127.0.0.1:8000/api/image?prompt=هرم الجيزة وقت الغروب'
+curl -s 'http://127.0.0.1:8000/api/image?prompt=خوفو&style=real' -o khufu.jpg
+```
