@@ -1,0 +1,270 @@
+"""Authentication for MH AI: device signup, opaque bearer sessions, daily quotas.
+
+No passwords and no email in Phase 1: a device asks for an account, gets one, and
+keeps an opaque token. The token is stored only as a SHA-256 hash, so a database
+dump does not hand anyone a working session.
+
+Every read of the current user comes from the session, never from the request
+body: an endpoint can never act on another user's id by asking nicely.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session as OrmSession
+
+from .db import get_session, new_id, utc_ms
+from .models import Session as SessionRow
+from .models import UsageCounter, User
+
+router = APIRouter(prefix="/api", tags=["auth"])
+
+CAIRO = ZoneInfo("Africa/Cairo")
+SESSION_TTL_MS = 180 * 24 * 60 * 60 * 1000      # 180 days
+LAST_SEEN_GRANULARITY_MS = 60 * 1000             # touch at most once a minute
+
+# Per-user daily ceilings on the free plan. They exist to stop one account from
+# burning the provider's whole free day, not to enforce a business rule.
+FREE_LIMITS: dict[str, int] = {
+    "chat": 60,
+    "tts": 3,          # Gemini free tier allows ~10 TTS requests a day in total
+    "image": 10,
+    "video": 1,
+    "search": 60,
+    "file": 20,
+    "send": 10,
+}
+
+
+# Daily ceilings across ALL users. The per-user numbers alone cannot protect a
+# shared free tier: ten accounts inside their own limits still drain one
+# provider day. These are the guard, and they fail with 503 (busy), not 429.
+GLOBAL_LIMITS: dict[str, int] = {
+    "chat": 400,      # ~80-130 agent tasks at 3-5 model calls each
+    "tts": 8,         # provider allows ~10 a day in total
+    "image": 40,
+    "video": 2,
+    "search": 400,
+    "file": 60,
+    "send": 50,
+}
+
+
+def today() -> str:
+    """The user-facing day, in Cairo time, as YYYY-MM-DD."""
+    return datetime.now(CAIRO).date().isoformat()
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _unauthorized(detail: str = "الجلسة مش صالحة. سجّل الدخول تاني.") -> HTTPException:
+    return HTTPException(status_code=401, detail=detail, headers={"WWW-Authenticate": "Bearer"})
+
+
+def create_user_and_session(
+    db: OrmSession, device: str | None = None
+) -> tuple[User, str]:
+    """Create an account and a session. Returns (user, token_plain).
+
+    The plain token is returned once and never stored.
+    """
+    now = utc_ms()
+    user = User(id=new_id("usr"), created_at=now, updated_at=now)
+    token = secrets.token_urlsafe(32)
+    session = SessionRow(
+        id=new_id("ses"),
+        user_id=user.id,
+        token_hash=hash_token(token),
+        device=(device or "")[:120] or None,
+        created_at=now,
+        last_seen_at=now,
+        expires_at=now + SESSION_TTL_MS,
+    )
+    db.add(user)
+    db.flush()          # user row must exist before the session references it
+    db.add(session)
+    db.commit()         # the token must be durable before it is handed out
+    return user, token
+
+
+def get_current_user(
+    authorization: str | None = Header(default=None),
+    db: OrmSession = Depends(get_session),
+) -> User:
+    """Resolve the bearer token to a live user. 401 on anything else."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise _unauthorized()
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise _unauthorized()
+
+    now = utc_ms()
+    row = db.execute(
+        select(SessionRow).where(SessionRow.token_hash == hash_token(token))
+    ).scalar_one_or_none()
+    if row is None or row.revoked_at is not None or row.expires_at <= now:
+        raise _unauthorized()
+
+    user = db.get(User, row.user_id)
+    if user is None or user.status != "active":
+        raise _unauthorized()
+
+    if now - row.last_seen_at >= LAST_SEEN_GRANULARITY_MS:
+        row.last_seen_at = now
+    return user
+
+
+def quota_used(db: OrmSession, user_id: str, kind: str) -> int:
+    row = db.execute(
+        select(UsageCounter).where(
+            UsageCounter.user_id == user_id,
+            UsageCounter.day == today(),
+            UsageCounter.kind == kind,
+        )
+    ).scalar_one_or_none()
+    return row.count if row else 0
+
+
+def global_used(db: OrmSession, kind: str) -> int:
+    """How many units of kind were spent today across every user."""
+    total = db.scalar(
+        select(func.coalesce(func.sum(UsageCounter.count), 0)).where(
+            UsageCounter.day == today(), UsageCounter.kind == kind
+        )
+    )
+    return int(total or 0)
+
+
+def touch_usage(db: OrmSession, user_id: str, kind: str, n: int = 1) -> int:
+    """Add n to today's counter for kind and return the new total.
+
+    Two requests can race on the first insert; the loser retries as an update.
+    """
+    now = utc_ms()
+    for attempt in (1, 2):
+        row = db.execute(
+            select(UsageCounter).where(
+                UsageCounter.user_id == user_id,
+                UsageCounter.day == today(),
+                UsageCounter.kind == kind,
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            db.add(
+                UsageCounter(
+                    id=new_id("usg"),
+                    user_id=user_id,
+                    day=today(),
+                    kind=kind,
+                    count=n,
+                    updated_at=now,
+                )
+            )
+            try:
+                db.flush()
+                return n
+            except IntegrityError:
+                db.rollback()
+                if attempt == 2:
+                    raise
+                continue
+        row.count += n
+        row.updated_at = now
+        db.flush()
+        return row.count
+    raise RuntimeError("unreachable")
+
+
+def require_quota(kind: str) -> Callable[..., User]:
+    """Dependency factory: check today's ceiling for kind and consume one unit.
+
+    It consumes on allow rather than only checking, so a route can never forget
+    to count itself. A failed provider call still costs its unit: the ceiling
+    exists to protect the shared free quota, and attempts are what spend it.
+    """
+
+    limit = FREE_LIMITS.get(kind, 0)
+
+    def dependency(
+        user: User = Depends(get_current_user), db: OrmSession = Depends(get_session)
+    ) -> User:
+        if not limit:
+            return user
+        global_limit = GLOBAL_LIMITS.get(kind, 0)
+        if global_limit and global_used(db, kind) >= global_limit:
+            raise HTTPException(
+                status_code=503,
+                detail="الخدمة مشغولة دلوقتي. جرّب بعد شوية.",
+                headers={"Retry-After": "300"},
+            )
+        if quota_used(db, user.id, kind) >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail=f"وصلت لحد {kind} النهاردة. جرّب تاني بكرة.",
+                headers={"Retry-After": str(_seconds_until_midnight())},
+            )
+        touch_usage(db, user.id, kind)
+        return user
+
+    return dependency
+
+
+def _seconds_until_midnight() -> int:
+    """Seconds left in the Cairo day, for Retry-After."""
+    now = datetime.now(CAIRO)
+    tomorrow = (now + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return max(1, int((tomorrow - now).total_seconds()))
+
+
+class DeviceIn(BaseModel):
+    device: str | None = None
+
+
+@router.post("/auth/device")
+def auth_device(payload: DeviceIn, db: OrmSession = Depends(get_session)):
+    """Create an account for this device and return its token, once."""
+    user, token = create_user_and_session(db, payload.device)
+    return {
+        "token": token,
+        "user": {"id": user.id, "plan": user.plan, "locale": user.locale},
+    }
+
+
+@router.get("/me")
+def me(user: User = Depends(get_current_user), db: OrmSession = Depends(get_session)):
+    kinds = {kind: {"used": quota_used(db, user.id, kind), "limit": FREE_LIMITS.get(kind, 0)}
+             for kind in FREE_LIMITS}
+    return {
+        "user": {"id": user.id, "plan": user.plan, "locale": user.locale, "created_at": user.created_at},
+        "usage_today": kinds,
+        "day": today(),
+    }
+
+
+@router.post("/auth/logout")
+def logout(
+    authorization: str | None = Header(default=None),
+    db: OrmSession = Depends(get_session),
+):
+    """Revoke the calling session. Idempotent."""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        row = db.execute(
+            select(SessionRow).where(SessionRow.token_hash == hash_token(token))
+        ).scalar_one_or_none()
+        if row is not None and row.revoked_at is None:
+            row.revoked_at = utc_ms()
+    return {"ok": True}

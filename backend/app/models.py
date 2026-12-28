@@ -1,0 +1,249 @@
+"""SQLAlchemy 2.0 declarative models.
+
+Time values are integer epoch milliseconds: BIGINT, or INTEGER on SQLite.
+
+No relationship() is declared, so flush parent rows before adding children.
+In-place changes to a loaded dict or list are not tracked: assign a new value.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    REAL,
+    BigInteger,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+EpochMs = BigInteger().with_variant(Integer, "sqlite")
+# Python None is stored as SQL NULL, not as the JSON value null.
+# JSONB on Postgres (indexable, binary), plain JSON on SQLite. Importing the
+# Postgres dialect needs no driver: it is pure SQLAlchemy.
+JsonValue = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    email: Mapped[str | None] = mapped_column(Text, unique=True)
+    phone: Mapped[str | None] = mapped_column(Text, unique=True)
+    name: Mapped[str | None] = mapped_column(Text)
+    locale: Mapped[str] = mapped_column(Text, server_default=text("'ar-EG'"))
+    plan: Mapped[str] = mapped_column(Text, server_default=text("'free'"))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'active'"))
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    updated_at: Mapped[int] = mapped_column(EpochMs)
+
+
+class Session(Base):
+    __tablename__ = "sessions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    token_hash: Mapped[str] = mapped_column(Text, unique=True)
+    device: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    last_seen_at: Mapped[int] = mapped_column(EpochMs)
+    expires_at: Mapped[int] = mapped_column(EpochMs)
+    revoked_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+Index("idx_sessions_user", Session.user_id, Session.expires_at)
+
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    updated_at: Mapped[int] = mapped_column(EpochMs)
+    archived_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+Index("idx_conv_user", Conversation.user_id, Conversation.updated_at.desc())
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="CASCADE")
+    )
+    role: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)
+    content_bytes: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    provider: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    tokens_in: Mapped[int | None] = mapped_column(Integer)
+    tokens_out: Mapped[int | None] = mapped_column(Integer)
+    meta_: Mapped[Any | None] = mapped_column("meta", JsonValue, nullable=True)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+
+
+
+Index("idx_msg_conv", Message.conversation_id, Message.created_at)
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    conversation_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    goal: Mapped[str] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'planning'"))
+    result: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    steps_used: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    llm_calls_used: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    version: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    lease_owner: Mapped[str | None] = mapped_column(Text)
+    lease_expires_at: Mapped[int | None] = mapped_column(EpochMs)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    updated_at: Mapped[int] = mapped_column(EpochMs)
+    finished_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+_OPEN_TASK = text("status IN ('planning','running','waiting_approval')")
+_LEASED = text("lease_owner IS NOT NULL")
+
+Index("idx_tasks_user", Task.user_id, Task.created_at.desc())
+Index("idx_tasks_open", Task.status, sqlite_where=_OPEN_TASK, postgresql_where=_OPEN_TASK)
+Index("idx_tasks_lease", Task.lease_expires_at, sqlite_where=_LEASED, postgresql_where=_LEASED)
+
+
+
+class TaskStep(Base):
+    __tablename__ = "task_steps"
+    __table_args__ = (UniqueConstraint("task_id", "idx"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, ForeignKey("tasks.id", ondelete="CASCADE"))
+    idx: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(Text)
+    tool: Mapped[str | None] = mapped_column(Text)
+    args: Mapped[Any | None] = mapped_column(JsonValue, nullable=True)
+    args_hash: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[Any | None] = mapped_column(JsonValue, nullable=True)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'pending'"))
+    error: Mapped[str | None] = mapped_column(Text)
+    idempotency_key: Mapped[str | None] = mapped_column(Text)
+    consumed_at: Mapped[int | None] = mapped_column(EpochMs)
+    started_at: Mapped[int | None] = mapped_column(EpochMs)
+    finished_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+_STEP_KEYED = text("idempotency_key IS NOT NULL")
+
+Index("idx_steps_task", TaskStep.task_id, TaskStep.idx)
+Index(
+    "idx_steps_idem",
+    TaskStep.task_id,
+    TaskStep.idempotency_key,
+    unique=True,
+    sqlite_where=_STEP_KEYED,
+    postgresql_where=_STEP_KEYED,
+
+)
+
+
+class Memory(Base):
+    __tablename__ = "memories"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(Text)
+    text_: Mapped[str] = mapped_column("text", Text)
+    source_message_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    confidence: Mapped[float] = mapped_column(REAL, server_default=text("1.0"))
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    updated_at: Mapped[int] = mapped_column(EpochMs)
+    deleted_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+Index("idx_mem_user", Memory.user_id, Memory.deleted_at, Memory.updated_at.desc())
+
+
+class Approval(Base):
+    __tablename__ = "approvals"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    task_id: Mapped[str | None] = mapped_column(Text, ForeignKey("tasks.id", ondelete="CASCADE"))
+    step_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("task_steps.id", ondelete="SET NULL")
+    )
+    action: Mapped[str] = mapped_column(Text)
+
+    summary: Mapped[str] = mapped_column(Text)
+    payload: Mapped[Any] = mapped_column(JsonValue, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'pending'"))
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    decided_at: Mapped[int | None] = mapped_column(EpochMs)
+    consumed_at: Mapped[int | None] = mapped_column(EpochMs)
+    expires_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+_APPROVAL_KEYED = text("idempotency_key IS NOT NULL")
+
+Index("idx_appr_pending", Approval.user_id, Approval.status, Approval.created_at.desc())
+Index(
+    "idx_appr_idem",
+    Approval.idempotency_key,
+    unique=True,
+    sqlite_where=_APPROVAL_KEYED,
+    postgresql_where=_APPROVAL_KEYED,
+)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(Text)
+    target: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[Any | None] = mapped_column(JsonValue, nullable=True)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+
+
+
+Index("idx_audit_user", AuditLog.user_id, AuditLog.created_at.desc())
+
+
+class UsageCounter(Base):
+    __tablename__ = "usage_counters"
+    __table_args__ = (UniqueConstraint("user_id", "day", "kind"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    day: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    updated_at: Mapped[int] = mapped_column(EpochMs)

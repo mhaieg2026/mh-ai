@@ -1,5 +1,7 @@
 import base64
 import logging
+import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -7,7 +9,9 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .ai import AIError, active_provider, generate_reply
+from .ai import AIError, active_provider, generate_reply, provider_chain
+from .auth import router as auth_router
+from .db import get_engine, init_db
 from .config import settings
 from .files import router as files_router
 from .images import router as images_router
@@ -19,7 +23,29 @@ from .whatsapp import extract_text_messages, send_text_message, verify_signature
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("mh_ai")
 
-app = FastAPI(title="MH AI API", version="0.3.0")
+APP_VERSION = "0.4.0"
+COMMIT = (
+    os.getenv("RENDER_GIT_COMMIT") or os.getenv("GITHUB_SHA") or os.getenv("COMMIT_SHA") or "dev"
+)
+
+_db_ready = False
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Create missing tables on boot. A database problem must not take the API
+    down: /health keeps answering and says the database is not ready."""
+    global _db_ready
+    try:
+        init_db()
+        _db_ready = True
+        log.info("database ready")
+    except Exception:
+        log.exception("database init failed; data endpoints will fail")
+    yield
+
+
+app = FastAPI(title="MH AI API", version=APP_VERSION, lifespan=lifespan)
 
 STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -33,18 +59,49 @@ app.include_router(files_router)
 # Shorts: script + narration + photos, rendered by GitHub Actions.
 app.include_router(video_router)
 
+# Accounts, sessions and daily quotas.
+app.include_router(auth_router)
+
 GREETING = "أهلًا بك في MH AI Assistant ✨"
+
+
+def _db_status() -> dict:
+    """Which engine is configured and whether tables were created on boot."""
+    try:
+        return {"engine": get_engine().url.get_backend_name(), "ready": _db_ready}
+    except Exception:
+        log.exception("database engine unavailable")
+        return {"engine": "unknown", "ready": False}
 
 
 @app.get("/health")
 def health():
+    """حالة الخدمة وقدراتها — من غير أي مفتاح ولا سرّ، بوليان بس."""
+    chain = provider_chain()
     return {
         "status": "ok",
         "service": "MH AI API",
-        "version": "0.3.0",
-        "ai_provider": active_provider(),
-        "voice": {"stt": True, "tts": True},
-        "video": {"enabled": bool(settings.github_token), "voice": settings.video_voice},
+        "version": APP_VERSION,
+        "commit": COMMIT[:7],
+        "env": settings.app_env,
+        "ai": {
+            "provider": chain[0] if chain else "none",
+            "fallbacks": chain[1:],
+            "key_set": bool(settings.gemini_api_key),
+        },
+        "capabilities": {
+            "chat": bool(settings.gemini_api_key),
+            "voice_stt": bool(settings.gemini_api_key),
+            "voice_tts": bool(settings.gemini_api_key),
+            "files": bool(settings.gemini_api_key),
+            "images": True,
+            "search": True,
+            "video": bool(settings.github_token),
+            "whatsapp": bool(
+                settings.whatsapp_access_token and settings.whatsapp_phone_number_id
+            ),
+        },
+        "database": _db_status(),
     }
 
 

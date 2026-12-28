@@ -5,3 +5,8 @@ pydantic-settings>=2.4,<3.0
 edge-tts>=7.0,<8.0
 pypdf>=5.0,<7.0
 python-multipart>=0.0.9,<1.0
+# Postgres driver for the live server (Neon free tier). Imported only when
+# DATABASE_URL starts with postgresql+psycopg - SQLite runs never touch it.
+psycopg[binary]>=3.1,<4.0
+# Database layer: models.py + db.py. SQLite locally, Postgres on the server.
+SQLAlchemy>=2.0,<3.0

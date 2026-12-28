@@ -10,6 +10,10 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
 
+    # --- database ---
+    # SQLite محليًا واختبارات. على السيرفر: postgresql+psycopg://... (Neon)
+    database_url: str = ""
+
     # --- WhatsApp / Meta ---
     whatsapp_verify_token: str = ""
     whatsapp_access_token: str = ""
