@@ -14,6 +14,7 @@ dropped.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -180,7 +181,9 @@ async def file_extract(file: UploadFile = File(...)):
     """The text inside a document, without any AI in the middle."""
     try:
         data, name = await _read_upload(file)
-        text, kind = extract_text(data, name, file.content_type or "")
+        text, kind = await asyncio.to_thread(
+            extract_text, data, name, file.content_type or ""
+        )
         if kind == "image":
             text = await _gemini("اكتب كل النص اللي في الصورة زي ما هو، من غير تعليق.", (data, file.content_type or "image/jpeg"))
     except FileError as exc:
@@ -193,7 +196,9 @@ async def file_summarize(file: UploadFile = File(...), lang: str = Form("ar")):
     """A short Egyptian-Arabic summary of a document or of a picture of one."""
     try:
         data, name = await _read_upload(file)
-        text, kind = extract_text(data, name, file.content_type or "")
+        text, kind = await asyncio.to_thread(
+            extract_text, data, name, file.content_type or ""
+        )
     except FileError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -218,7 +223,9 @@ async def file_translate(file: UploadFile = File(...), target: str = Form("en"))
     goal = names.get(target.lower(), target)
     try:
         data, name = await _read_upload(file)
-        text, kind = extract_text(data, name, file.content_type or "")
+        text, kind = await asyncio.to_thread(
+            extract_text, data, name, file.content_type or ""
+        )
     except FileError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

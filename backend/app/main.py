@@ -5,9 +5,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 
 from .ai import AIError, active_provider, generate_reply, provider_chain
 from .auth import router as auth_router
@@ -42,6 +43,11 @@ async def lifespan(_app: FastAPI):
         log.info("database ready")
     except Exception:
         log.exception("database init failed; data endpoints will fail")
+    if settings.app_env == "production" and not settings.whatsapp_app_secret:
+        log.warning(
+            "APP_ENV=production with no WHATSAPP_APP_SECRET: every WhatsApp "
+            "webhook will be rejected with 401. Set the secret before going live."
+        )
     yield
 
 
@@ -63,6 +69,21 @@ app.include_router(video_router)
 app.include_router(auth_router)
 
 GREETING = "أهلًا بك في MH AI Assistant ✨"
+
+# Ceilings that keep one request from eating the free tier's memory or quota.
+MAX_MESSAGE_CHARS = 8000        # a long question, not a pasted book
+MAX_TTS_CHARS = 4000            # the speech layer trims to 1200 anyway
+MAX_AUDIO_B64_CHARS = 12 * 1024 * 1024   # ~9 MB of audio once decoded
+
+
+@app.exception_handler(SQLAlchemyError)
+async def _database_unavailable(_request: Request, exc: SQLAlchemyError):
+    """A database outage is a 503 with an Arabic message, not a bare 500."""
+    log.error("database error: %s", exc.__class__.__name__, exc_info=exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "معلش، قاعدة البيانات مش متاحة دلوقتي. جرّب بعد شوية."},
+    )
 
 
 def _db_status() -> dict:
@@ -170,6 +191,11 @@ async def chat(payload: ChatIn):
     text = payload.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail="message is required")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail="الرسالة طويلة أوي. قسّمها على رسالتين وأنا أرد عليهم.",
+        )
     history = [
         {"role": m["role"], "content": m["content"]}
         for m in (payload.history or [])
@@ -202,6 +228,11 @@ class VoiceIn(BaseModel):
 @app.post("/api/voice")
 async def voice_turn(payload: VoiceIn):
     """One round trip: user's recording -> transcript -> reply -> spoken reply."""
+    if len(payload.audio_b64) > MAX_AUDIO_B64_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail="التسجيل طويل أوي. سجّل ٣٠ ثانية بالكتير.",
+        )
     try:
         audio = base64.b64decode(payload.audio_b64, validate=True)
     except Exception as exc:
@@ -252,6 +283,11 @@ async def text_to_speech(payload: TTSIn):
     """Read any text aloud (used by the speaker button on a reply)."""
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="text is required")
+    if len(payload.text) > MAX_TTS_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail="النص طويل أوي على الصوت. قسّمه على أجزاء.",
+        )
     try:
         audio_bytes, _, audio_mime = await synthesize(payload.text, payload.voice)
     except VoiceError as exc:

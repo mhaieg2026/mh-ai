@@ -362,6 +362,7 @@ def video_url(tag: str) -> str:
 # ------------------------------------------------------------------ flow ----
 
 JOBS: dict[str, dict] = {}
+JOBS_MAX = 50      # keep the newest jobs only: this dict lives in RAM on a 512 MB box
 
 
 async def produce_video(topic: str, seconds: int | None = None,
@@ -430,6 +431,8 @@ async def produce_video(topic: str, seconds: int | None = None,
         "took_seconds": round(time.time() - started, 1),
     }
     JOBS[job_id] = result
+    while len(JOBS) > JOBS_MAX:
+        JOBS.pop(next(iter(JOBS)))
     log.info("job %s dispatched in %.1fs", job_id, result["took_seconds"])
     return result
 
@@ -466,7 +469,11 @@ def _check_key(request: Request) -> None:
     if not settings.video_api_key:
         return
     sent = request.headers.get("x-api-key", "")
-    if not hmac.compare_digest(sent, settings.video_api_key):
+    try:
+        ok = hmac.compare_digest(sent, settings.video_api_key)
+    except TypeError:      # compare_digest needs two ASCII-only strings
+        ok = False
+    if not ok:
         raise HTTPException(status_code=401, detail="مفتاح الـAPI غلط.")
 
 

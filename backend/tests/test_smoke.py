@@ -74,3 +74,26 @@ def test_health_reports_database_state():
     body = client.get("/health").json()
     assert set(body["database"]) == {"engine", "ready"}
     assert body["database"]["engine"] in {"sqlite", "postgresql", "unknown"}
+
+
+def test_long_chat_message_is_rejected_in_arabic():
+    from app.main import MAX_MESSAGE_CHARS
+
+    r = client.post("/api/chat", json={"message": "ا" * (MAX_MESSAGE_CHARS + 1)})
+    assert r.status_code == 400
+    assert "طويلة" in r.json()["detail"]
+
+
+def test_long_tts_text_is_rejected_in_arabic():
+    from app.main import MAX_TTS_CHARS
+
+    r = client.post("/api/tts", json={"text": "ا" * (MAX_TTS_CHARS + 1)})
+    assert r.status_code == 400
+    assert "طويل" in r.json()["detail"]
+
+
+def test_oversized_voice_payload_is_rejected():
+    from app.main import MAX_AUDIO_B64_CHARS
+
+    r = client.post("/api/voice", json={"audio_b64": "A" * (MAX_AUDIO_B64_CHARS + 4)})
+    assert r.status_code == 413

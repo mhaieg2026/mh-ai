@@ -161,21 +161,23 @@ def touch_usage(db: OrmSession, user_id: str, kind: str, n: int = 1) -> int:
             )
         ).scalar_one_or_none()
         if row is None:
-            db.add(
-                UsageCounter(
-                    id=new_id("usg"),
-                    user_id=user_id,
-                    day=today(),
-                    kind=kind,
-                    count=n,
-                    updated_at=now,
-                )
+            counter = UsageCounter(
+                id=new_id("usg"),
+                user_id=user_id,
+                day=today(),
+                kind=kind,
+                count=n,
+                updated_at=now,
             )
             try:
-                db.flush()
+                # A savepoint, not a full rollback: losing the race on the first
+                # insert must not discard work the caller already did in this
+                # transaction.
+                with db.begin_nested():
+                    db.add(counter)
+                    db.flush()
                 return n
             except IntegrityError:
-                db.rollback()
                 if attempt == 2:
                     raise
                 continue

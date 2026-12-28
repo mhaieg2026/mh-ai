@@ -50,6 +50,7 @@ SEARX_INSTANCES = (
 )
 
 MAX_RESULTS = 12
+MAX_QUERY_CHARS = 400
 
 
 class SearchError(Exception):
@@ -260,6 +261,7 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
     text = query.strip()
     if len(text) < 2:
         raise SearchError("اكتب اللي عايز تدور عليه الأول.")
+    text = text[:MAX_QUERY_CHARS]
     limit = max(1, min(MAX_RESULTS, int(limit or 8)))
 
     started = time.monotonic()
