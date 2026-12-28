@@ -19,6 +19,7 @@ from .config import settings
 from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
+from .tasks_api import router as tasks_router
 from .video import router as video_router
 from .voice import NoSpeechError, VoiceError, synthesize, transcribe, tts_available
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
@@ -90,6 +91,9 @@ app.include_router(video_router)
 
 # Accounts, sessions and daily quotas.
 app.include_router(auth_router)
+
+# Tasks: start a task, watch it, answer its approvals.
+app.include_router(tasks_router)
 
 GREETING = "أهلًا بك في MH AI Assistant ✨"
 
