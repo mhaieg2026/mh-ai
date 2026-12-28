@@ -23,17 +23,18 @@ import zipfile
 from xml.etree import ElementTree
 
 import httpx
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from .ai import PROVIDERS
+from .auth import require_quota
 from .config import settings
 
 log = logging.getLogger("mh_ai.files")
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_quota("file"))])
 
-MAX_BYTES = 12 * 1024 * 1024          # a phone upload, not a data dump
+MAX_BYTES = 10 * 1024 * 1024          # a phone upload, not a data dump
 MAX_CHARS = 120_000                   # roughly 40k tokens, enough for a booklet
 TEXT_EXTENSIONS = {"txt", "md", "csv", "json", "log", "html", "py", "js", "css", "xml", "yaml", "yml"}
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/gif"}

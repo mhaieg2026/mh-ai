@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -28,6 +30,36 @@ from .config import settings
 from .prompts import SYSTEM_PROMPT
 
 log = logging.getLogger("mh_ai.ai")
+
+CAIRO = ZoneInfo("Africa/Cairo")
+WEEKDAYS_AR = ("الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت", "الحد")
+
+
+def now_block() -> str:
+    """The real date and time, injected fresh into every prompt.
+
+    A model answers from its training data unless it is told what today is, so
+    every request carries the current Cairo date and clock and an instruction to
+    trust them over anything it remembers.
+    """
+    now = datetime.now(CAIRO)
+    weekday = WEEKDAYS_AR[now.weekday()]
+    return (
+        "## الوقت الحالي (مهم)\n"
+        f"- النهاردة: {weekday} {now.day}/{now.month}/{now.year} ميلادي.\n"
+        f"- الساعة دلوقتي: {now.strftime('%H:%M')} بتوقيت القاهرة (Africa/Cairo).\n"
+        "- اعتمد على التاريخ والوقت دول في أي حساب للتاريخ أو اليوم أو المدة.\n"
+        "- متقولش تاريخ من دماغك ولا من اللي اتدربت عليه؛ لو حد سألك النهاردة تاريخ كام، "
+        "الإجابة هي اللي فوق.\n"
+    )
+
+
+def system_prompt_now(extra: str | None = None) -> str:
+    """SYSTEM_PROMPT + the live clock + any per-request instructions."""
+    parts = [SYSTEM_PROMPT, now_block()]
+    if extra and extra.strip():
+        parts.append("## تعليمات إضافية للمحادثة دي\n" + extra.strip())
+    return "\n\n".join(parts)
 
 
 
@@ -98,7 +130,9 @@ def _key_for(p: Provider) -> str:
     return getattr(settings, p.key_setting, "") if p.key_setting else ""
 
 
-async def _gemini_call(p: Provider, text: str, history: list[dict[str, str]] | None) -> str:
+async def _gemini_call(
+    p: Provider, text: str, history: list[dict[str, str]] | None, extra: str | None = None
+) -> str:
     key = _key_for(p)
     if not key:
         raise AIError("missing API key")
@@ -108,7 +142,7 @@ async def _gemini_call(p: Provider, text: str, history: list[dict[str, str]] | N
     ]
     contents.append({"role": "user", "parts": [{"text": text}]})
     body = {
-        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "system_instruction": {"parts": [{"text": system_prompt_now(extra)}]},
         "contents": contents,
         "generationConfig": {"temperature": 0.7, "maxOutputTokens": 800},
     }
@@ -143,11 +177,13 @@ async def _gemini_call(p: Provider, text: str, history: list[dict[str, str]] | N
     raise AIError("every model failed -> " + " | ".join(errors))
 
 
-async def _openai_call(p: Provider, text: str, history: list[dict[str, str]] | None) -> str:
+async def _openai_call(
+    p: Provider, text: str, history: list[dict[str, str]] | None, extra: str | None = None
+) -> str:
     key = _key_for(p)
     if not key:
         raise AIError(f"missing API key ({p.key_setting})")
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": system_prompt_now(extra)}]
     messages += [{"role": m["role"], "content": m["content"]} for m in (history or [])]
     messages.append({"role": "user", "content": text})
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -179,8 +215,10 @@ async def _openai_call(p: Provider, text: str, history: list[dict[str, str]] | N
     raise AIError("every model failed -> " + " | ".join(errors))
 
 
-async def _pollinations_call(p: Provider, text: str, history: list[dict[str, str]] | None) -> str:
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+async def _pollinations_call(
+    p: Provider, text: str, history: list[dict[str, str]] | None, extra: str | None = None
+) -> str:
+    messages = [{"role": "system", "content": system_prompt_now(extra)}]
     messages += [{"role": m["role"], "content": m["content"]} for m in (history or [])]
     messages.append({"role": "user", "content": text})
     payload = {"model": _models_for(p)[0], "messages": messages, "private": True}
@@ -229,9 +267,15 @@ def active_provider() -> str:
 
 
 async def generate_reply(
-    text: str, history: list[dict[str, str]] | None = None
+    text: str,
+    history: list[dict[str, str]] | None = None,
+    extra: str | None = None,
 ) -> tuple[str, str]:
-    """Return (reply, provider_used). Walks the provider chain until one answers."""
+    """Return (reply, provider_used). Walks the provider chain until one answers.
+
+    `extra` is appended to the system prompt for this request only (used for
+    search answers and other one-off instructions).
+    """
     errors: list[str] = []
     for name in provider_chain():
         provider = PROVIDERS.get(name)
@@ -239,7 +283,7 @@ async def generate_reply(
             errors.append(f"{name}: unknown provider")
             continue
         try:
-            reply = await _CALLERS[provider.kind](provider, text, history)
+            reply = await _CALLERS[provider.kind](provider, text, history, extra)
             return reply, provider.name
         except Exception as exc:
             errors.append(f"{name}: {exc}")

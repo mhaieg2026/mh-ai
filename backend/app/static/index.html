@@ -105,18 +105,21 @@
   .cbox{background:var(--card2); border:1px solid var(--line); border-radius:20px; padding:8px 8px 6px; transition:border-color .15s}
   .cbox:focus-within{border-color:#4a4326}
   #msg{
-    width:100%; background:none; border:0; color:var(--ivory); outline:none; resize:none;
-    font-size:16px; font-family:inherit; line-height:1.6; padding:6px 8px; max-height:132px;
+    display:block; box-sizing:border-box; width:100%; background:none; border:0;
+    color:var(--ivory); outline:none; resize:none;
+    font-size:16px; font-family:inherit; line-height:1.5; padding:10px 10px 8px;
+    min-height:44px; max-height:132px;
   }
   #msg::placeholder{color:#6a6b74}
   .cbar{display:flex; align-items:center; gap:6px; padding:2px 2px 0}
   .tool{
-    display:inline-flex; align-items:center; gap:5px; background:transparent; border:1px solid transparent;
-    color:#C6C3BA; font-size:12.5px; font-family:inherit; cursor:pointer;
-    padding:6px 9px; border-radius:999px;
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+    background:transparent; border:1px solid transparent;
+    color:#C6C3BA; font-size:13px; font-family:inherit; cursor:pointer;
+    min-height:44px; min-width:44px; padding:10px 12px; border-radius:999px;
   }
   .tool:active{background:#26272f}
-  .tool svg{width:16px;height:16px;flex:0 0 auto}
+  .tool svg{width:18px;height:18px;flex:0 0 auto}
   .tool:disabled{opacity:.4;cursor:default}
   .tool.rec{background:#B3352F;border-color:#B3352F;color:#fff;animation:pulse 1.1s infinite}
   @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(179,53,47,.55)}70%{box-shadow:0 0 0 12px rgba(179,53,47,0)}100%{box-shadow:0 0 0 0 rgba(179,53,47,0)}}
@@ -131,7 +134,7 @@
   .filecard .factions button:disabled{opacity:.45}
   .kbd{margin-inline-start:auto;font-size:11px;color:#5c5d66;padding-inline-end:6px;white-space:nowrap}
   #send{
-    width:40px;height:40px;flex:0 0 auto;border-radius:50%;border:0;cursor:pointer;
+    width:46px;height:46px;flex:0 0 auto;border-radius:50%;border:0;cursor:pointer;
     background:linear-gradient(160deg,var(--gold2),var(--gold)); color:#15130D;
     display:flex;align-items:center;justify-content:center;
   }
@@ -274,6 +277,15 @@ function save(){
   try { localStorage.setItem(KEY, JSON.stringify(history.slice(-40))); } catch(e){}
 }
 
+/* A question and its answer go into the history together. Saving only the
+   question left orphan bubbles after a reload, and the next request then sent
+   two user turns in a row. */
+function pushPair(userText, assistantText){
+  if (userText) history.push({ role:'user', content:String(userText) });
+  if (assistantText) history.push({ role:'assistant', content:String(assistantText) });
+  save();
+}
+
 /* ---------- message rendering ---------- */
 function makeRow(who, extraClass){
   const row = document.createElement('div');
@@ -366,7 +378,7 @@ function showWelcome(){
   const w = document.createElement('div');
   w.className = 'welcome'; w.id = 'welcome';
   const hi = document.createElement('div');
-  hi.className = 'hi'; hi.textContent = 'أهلاً يا محمد';
+  hi.className = 'hi'; hi.textContent = 'أهلاً بيك في MH AI';
   const sub = document.createElement('div');
   sub.className = 'sub';
   sub.textContent = 'أنا MH AI. اطلب مني تلخيص، ترجمة، شرح، أو كتابة رسالة — وبرد عليك بالعامية المصرية.';
@@ -396,11 +408,47 @@ function arabicError(status, detail){
   return 'حصلت مشكلة مش متوقعة. جرّب تاني.';
 }
 
+/* ---------- device token: invisible to the user ----------
+   First load asks for an account and keeps the token; every API call carries it.
+   Nothing here is a screen or a step the user has to do. */
+const TOKEN_KEY = 'mh_token_v1';
+let token = null;
+
+async function ensureToken(force){
+  if (!force && token) return token;
+  try { token = localStorage.getItem(TOKEN_KEY) || null; } catch(e){ token = null; }
+  if (token && !force) return token;
+  const res = await fetch('/api/auth/device', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({device: (navigator.userAgent || '').slice(0, 80)})
+  });
+  if (!res.ok) throw new Error('auth ' + res.status);
+  const data = await res.json();
+  if (!data || !data.token) throw new Error('auth: no token');
+  token = data.token;
+  try { localStorage.setItem(TOKEN_KEY, token); } catch(e){}
+  return token;
+}
+
+async function apiFetch(url, opts){
+  opts = opts || {};
+  if (!token) { try { await ensureToken(); } catch(e){} }
+  const headers = Object.assign({}, opts.headers || {}, token ? {'Authorization': 'Bearer ' + token} : {});
+  let res = await fetch(url, Object.assign({}, opts, {headers}));
+  if (res.status === 401){
+    await ensureToken(true);            /* stale or revoked token: get a new one once */
+    const retry = Object.assign({}, opts.headers || {}, {'Authorization': 'Bearer ' + token});
+    res = await fetch(url, Object.assign({}, opts, {headers: retry}));
+  }
+  return res;
+}
+
 async function postJSON(url, body, timeoutMs){
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs || 100000);
   try {
-    const res = await fetch(url, {
+    const res = await apiFetch(url, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body),
@@ -469,7 +517,7 @@ function addImageBubble(url, caption, sourceUrl, prompt){
   const wrap = document.createElement('div');
   wrap.className = 'imgbubble';
   const img = document.createElement('img');
-  img.src = url; img.alt = prompt || caption; img.loading = 'lazy';
+  img.alt = prompt || caption; img.loading = 'lazy';
   img.onerror = () => { wrap.innerHTML = '<div class="cap">معلش، الصورة مش راضية تتحمّل.</div>'; };
   wrap.appendChild(img);
   const cap = document.createElement('div');
@@ -478,7 +526,7 @@ function addImageBubble(url, caption, sourceUrl, prompt){
   const acts = document.createElement('div');
   acts.className = 'acts';
   const open = document.createElement('a');
-  open.href = url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'افتح الصورة';
+  open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'افتح الصورة';
   acts.appendChild(open);
   if (sourceUrl){
     const src = document.createElement('a');
@@ -493,24 +541,48 @@ function addImageBubble(url, caption, sourceUrl, prompt){
   }
   wrap.appendChild(acts);
   addNodeRow(wrap);
+
+  /* /api/image needs the token, so an <img src> cannot load it directly:
+     fetch the bytes with the header and show them as a blob URL. */
+  (async () => {
+    try {
+      const res = await apiFetch(url);
+      if (!res.ok) throw new Error('img ' + res.status);
+      const obj = URL.createObjectURL(await res.blob());
+      img.src = obj;
+      open.href = obj;
+    } catch(e) {
+      wrap.innerHTML = '<div class="cap">معلش، الصورة مش راضية تتحمّل.</div>';
+    }
+  })();
 }
 
 function addResultsBubble(data){
   const wrap = document.createElement('div');
   wrap.className = 'res';
+  const answer = (data.answer || '').trim();
+  if (answer){
+    const ans = document.createElement('div');
+    ans.style.cssText = 'font-size:14px;line-height:1.75;color:var(--ivory);white-space:pre-wrap;margin-bottom:8px';
+    ans.textContent = answer;
+    wrap.appendChild(ans);
+  }
   const head = document.createElement('div');
   head.style.cssText = 'font-size:12px;color:#8a8b94;margin-bottom:4px';
-  head.textContent = 'نتايج «' + data.query + '» (' + data.results.length + ')';
+  head.textContent = 'المصادر (' + data.results.length + ')';
   wrap.appendChild(head);
   data.results.forEach(r => {
     const item = document.createElement('div');
     item.className = 'item';
-    const src = document.createElement('span');
-    src.className = 'src';
-    src.textContent = r.source === 'wikipedia' ? 'ويكيبيديا' : (r.source === 'duckduckgo' ? 'DuckDuckGo' : 'نت');
     const a = document.createElement('a');
     a.href = r.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = r.title;
-    item.appendChild(src); item.appendChild(a);
+    if (r.source === 'wikipedia' || r.source === 'duckduckgo'){
+      const src = document.createElement('span');
+      src.className = 'src';
+      src.textContent = r.source === 'wikipedia' ? 'ويكيبيديا' : 'DuckDuckGo';
+      item.appendChild(src);
+    }
+    item.appendChild(a);
     if (r.snippet){
       const p = document.createElement('div'); p.className = 'snip'; p.textContent = r.snippet;
       item.appendChild(p);
@@ -532,9 +604,12 @@ async function runImage(prompt, style){
     const { ok, status, data } = await postJSON('/api/image', { prompt: prompt, style: style || 'ai' }, 120000);
     hideTyping();
     if (!ok) throw { status, detail: data && data.detail };
-    const caption = data.provider === 'pollinations' ? 'صورة مولّدة من الوصف' : 'صورة حقيقية من ويكيبيديا';
+    const caption = data.provider === 'wikimedia' ? 'صورة حقيقية من ويكيبيديا' : 'صورة مولّدة من الوصف';
     addImageBubble(data.image_url, caption, data.source_url, prompt);
-    if (style !== 'real'){ history.push({ role:'user', content: prompt }); save(); }
+    pushPair(
+      prompt,
+      (data.provider === 'wikimedia' ? 'صورة حقيقية لـ«' : 'صورة اتولدت من الوصف «') + prompt + '»'
+    );
   } catch (err) {
     hideTyping();
     const d = err && err.detail;
@@ -555,15 +630,19 @@ async function runSearch(query){
     const timer = setTimeout(() => ctrl.abort(), 60000);
     let res, data = {};
     try {
-      res = await fetch('/api/search?q=' + encodeURIComponent(query) + '&limit=8', { signal: ctrl.signal });
+      res = await apiFetch('/api/search?q=' + encodeURIComponent(query) + '&limit=8', { signal: ctrl.signal });
       const raw = await res.text();
       try { data = raw ? JSON.parse(raw) : {}; } catch(e){}
     } finally { clearTimeout(timer); }
     hideTyping();
     if (!res.ok) throw { status: res.status, detail: data && data.detail };
     addResultsBubble(data);
-    history.push({ role:'user', content: query });
-    save();
+    pushPair(
+      query,
+      (data.answer || '').trim()
+        ? 'بحثت عن «' + query + '»: ' + data.answer.trim()
+        : 'بحثت عن «' + query + '» ولقيت ' + data.results.length + ' نتيجة.'
+    );
   } catch (err) {
     hideTyping();
     const d = err && err.detail;
@@ -612,7 +691,7 @@ async function sendFile(file, mode){
     fd.append('file', file);
     if (mode === 'translate') fd.append('target', 'en'); else fd.append('lang', 'ar');
     const url = mode === 'translate' ? '/api/file/translate' : '/api/file/summarize';
-    const res = await fetch(url, { method:'POST', body: fd, signal: ctrl.signal });
+    const res = await apiFetch(url, { method:'POST', body: fd, signal: ctrl.signal });
     const raw = await res.text();
     let data = {};
     try { data = raw ? JSON.parse(raw) : {}; } catch(e){}
@@ -621,8 +700,10 @@ async function sendFile(file, mode){
     const body = ((mode === 'translate' ? data.translation : data.summary) || '').trim();
     if (!body) throw { status: 502, detail: null };
     addBubble(fmt(body), 'bot', { html:true, raw: body });
-    history.push({ role:'assistant', content: body });
-    save();
+    pushPair(
+      (mode === 'translate' ? 'ترجم الملف: ' : 'لخّص الملف: ') + file.name,
+      body
+    );
   } catch (err) {
     hideTyping();
     let status = err && err.status;
@@ -867,7 +948,22 @@ restore();
 
 fetch('/health', { cache:'no-store' })
   .then(r => r.json())
-  .then(() => setOnline(true))
+  .then(h => {
+    setOnline(true);
+    const caps = (h && h.capabilities) || {};
+    if (caps.voice_tts === false){
+      /* The server says it cannot speak: do not offer a voice that is not there. */
+      spkBtn.style.display = 'none';
+      voiceOn = false;
+      setVoiceUI();
+      try {
+        if (!sessionStorage.getItem('mh_tts_notice')){
+          sessionStorage.setItem('mh_tts_notice', '1');
+          note('الصوت مش متاح دلوقتي، فالردود هتكون مكتوبة. الباقي شغال عادي.');
+        }
+      } catch(e){}
+    }
+  })
   .catch(() => setOnline(false));
 
 if ('serviceWorker' in navigator) {

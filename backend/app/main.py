@@ -4,13 +4,15 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from .ai import AIError, active_provider, generate_reply, provider_chain
+from .auth import require_quota
 from .auth import router as auth_router
 from .db import get_engine, init_db
 from .config import settings
@@ -18,7 +20,7 @@ from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
 from .video import router as video_router
-from .voice import VoiceError, synthesize, transcribe
+from .voice import NoSpeechError, VoiceError, synthesize, transcribe, tts_available
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
 
 logging.basicConfig(level=logging.INFO)
@@ -53,6 +55,27 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="MH AI API", version=APP_VERSION, lifespan=lifespan)
 
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    """Browser hardening on every response: no framing, no MIME sniffing."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "img-src 'self' blob: data: https:; "
+        "media-src 'self' blob: data:; "
+        "connect-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' data:; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    )
+    return response
+
+
 STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -76,6 +99,16 @@ MAX_TTS_CHARS = 4000            # the speech layer trims to 1200 anyway
 MAX_AUDIO_B64_CHARS = 12 * 1024 * 1024   # ~9 MB of audio once decoded
 
 
+@app.exception_handler(RequestValidationError)
+async def _bad_request(_request: Request, exc: RequestValidationError):
+    """A malformed body is the caller's mistake: 400 in Arabic, not raw 422."""
+    log.info("validation error: %s", exc.errors()[:2])
+    return JSONResponse(
+        status_code=400,
+        content={"detail": "الطلب ناقص أو مش مظبوط. راجع البيانات وجرّب تاني."},
+    )
+
+
 @app.exception_handler(SQLAlchemyError)
 async def _database_unavailable(_request: Request, exc: SQLAlchemyError):
     """A database outage is a 503 with an Arabic message, not a bare 500."""
@@ -96,9 +129,14 @@ def _db_status() -> dict:
 
 
 @app.get("/health")
-def health():
-    """حالة الخدمة وقدراتها — من غير أي مفتاح ولا سرّ، بوليان بس."""
+async def health():
+    """حالة الخدمة وقدراتها — من غير أي مفتاح ولا سرّ، بوليان بس.
+
+    voice_tts is checked against the provider's live model list, so it says
+    False when the server cannot actually speak instead of claiming it can.
+    """
     chain = provider_chain()
+    voice_tts = await tts_available()
     return {
         "status": "ok",
         "service": "MH AI API",
@@ -113,7 +151,7 @@ def health():
         "capabilities": {
             "chat": bool(settings.gemini_api_key),
             "voice_stt": bool(settings.gemini_api_key),
-            "voice_tts": bool(settings.gemini_api_key),
+            "voice_tts": voice_tts,
             "files": bool(settings.gemini_api_key),
             "images": True,
             "search": True,
@@ -186,11 +224,11 @@ class ChatIn(BaseModel):
 
 
 @app.post("/api/chat")
-async def chat(payload: ChatIn):
+async def chat(payload: ChatIn, _user=Depends(require_quota("chat"))):
     """Chat endpoint used by the app (and by local tests). No Meta needed."""
     text = payload.message.strip()
     if not text:
-        raise HTTPException(status_code=400, detail="message is required")
+        raise HTTPException(status_code=400, detail="اكتب رسالتك الأول.")
     if len(text) > MAX_MESSAGE_CHARS:
         raise HTTPException(
             status_code=400,
@@ -226,7 +264,7 @@ class VoiceIn(BaseModel):
 
 
 @app.post("/api/voice")
-async def voice_turn(payload: VoiceIn):
+async def voice_turn(payload: VoiceIn, _user=Depends(require_quota("chat"))):
     """One round trip: user's recording -> transcript -> reply -> spoken reply."""
     if len(payload.audio_b64) > MAX_AUDIO_B64_CHARS:
         raise HTTPException(
@@ -242,6 +280,8 @@ async def voice_turn(payload: VoiceIn):
 
     try:
         transcript = (await transcribe(audio, payload.mime or "audio/wav")).strip()
+    except NoSpeechError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except VoiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if not transcript or transcript.replace(".", "").strip() in ("غير واضح", "مش واضح"):
@@ -279,10 +319,10 @@ class TTSIn(BaseModel):
 
 
 @app.post("/api/tts")
-async def text_to_speech(payload: TTSIn):
+async def text_to_speech(payload: TTSIn, _user=Depends(require_quota("tts"))):
     """Read any text aloud (used by the speaker button on a reply)."""
     if not payload.text.strip():
-        raise HTTPException(status_code=400, detail="text is required")
+        raise HTTPException(status_code=400, detail="اكتب النص اللي عايز أقراه الأول.")
     if len(payload.text) > MAX_TTS_CHARS:
         raise HTTPException(
             status_code=400,

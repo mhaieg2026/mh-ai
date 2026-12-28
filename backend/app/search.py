@@ -25,12 +25,14 @@ import time
 import urllib.parse
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+
+from .auth import require_quota
 
 log = logging.getLogger("mh_ai.search")
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_quota("search"))])
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -55,6 +57,10 @@ MAX_QUERY_CHARS = 400
 
 class SearchError(Exception):
     """A short Egyptian-Arabic message the app can show as-is."""
+
+
+class SearchInputError(SearchError):
+    """The query itself is unusable: a 400, not a 502."""
 
 
 def _clean(text: str) -> str:
@@ -258,9 +264,9 @@ def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
 
 
 async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dict:
-    text = query.strip()
+    text = (query or "").strip()
     if len(text) < 2:
-        raise SearchError("اكتب اللي عايز تدور عليه الأول.")
+        raise SearchInputError("اكتب اللي عايز تدور عليه الأول.")
     text = text[:MAX_QUERY_CHARS]
     limit = max(1, min(MAX_RESULTS, int(limit or 8)))
 
@@ -315,15 +321,61 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         (item["snippet"] for item in results if item["source"] == "duckduckgo" and len(item["snippet"]) > 80),
         "",
     )
+    answer = await _answer(text, results, summary)
     return {
         "query": text,
         "lang": lang or _lang(text),
+        "answer": answer,
         "results": results,
-        "summary": summary,
+        "summary": answer or summary,      # kept for older clients
+        "sources": [item["url"] for item in results[:3]],
         "providers": providers,
         "filtered_out": dropped,
         "took_ms": int((time.monotonic() - started) * 1000),
     }
+
+
+ANSWER_INSTRUCTIONS = """\
+انت بترد على سؤال المستخدم بالعامية المصرية باستخدام نتايج البحث اللي تحت بس.
+قواعد:
+- ابدأ بالإجابة نفسها في أول سطر (رقم أو حقيقة أو خلاصة)، مش بمقدمة.
+- استخدم النتايج اللي تحت بس. لو النتايج مش فيها الإجابة، قول بصراحة: «النتايج اللي لقيتها مش فيها الإجابة دي».
+- متخترعش رقم ولا سعر ولا تاريخ.
+- ٣ أسطر بالكتير، واذكر اسم الموقع اللي جبت منه المعلومة بين قوسين.
+- لو السؤال عن سعر أو نتيجة متغيرة (دولار، ذهب، مباراة)، قول إن الأرقام بتتغير ولازم يتأكد من مصدر لحظي.
+"""
+
+
+async def _answer(query: str, results: list[dict], fallback: str) -> str:
+    """A short answer built from the results, with the source named.
+
+    Links alone are not an answer: the user asked a question. The chat model
+    summarises the snippets it was given, and if no model is reachable the best
+    snippet is returned unchanged rather than nothing.
+    """
+    if not results:
+        return fallback
+    lines = []
+    for item in results[:5]:
+        snippet = (item.get("snippet") or "").strip()
+        if not snippet:
+            continue
+        lines.append(f"- {item.get('title', '')} ({item.get('domain', '')}): {snippet}")
+    if not lines:
+        return fallback
+    try:
+        from .ai import generate_reply
+
+        reply, _ = await generate_reply(
+            "السؤال: " + query + "\n\nنتايج البحث:\n" + "\n".join(lines),
+            extra=ANSWER_INSTRUCTIONS,
+        )
+        text = (reply or "").strip()
+        if text and ARABIC.search(text):
+            return text[:900]
+    except Exception as exc:
+        log.warning("search answer failed: %s", exc)
+    return fallback
 
 
 class SearchIn(BaseModel):
@@ -337,6 +389,8 @@ async def search_get(q: str = Query(..., description="What to look for"), limit:
     """Search the web and return results with their sources."""
     try:
         return await web_search(q, limit)
+    except SearchInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SearchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -346,5 +400,7 @@ async def search_post(payload: SearchIn):
     """Same as GET /api/search, for clients that send a JSON body."""
     try:
         return await web_search(payload.query, payload.limit, payload.lang)
+    except SearchInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SearchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

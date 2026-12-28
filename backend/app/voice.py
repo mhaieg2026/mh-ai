@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import re
+import time
 import wave
 
 import httpx
@@ -30,8 +32,6 @@ log = logging.getLogger("mh_ai.voice")
 TTS_MODELS = ("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
 TTS_VOICES = ("Achird", "Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr")
 DEFAULT_VOICE = "Achird"   # picked by Mohamed from samples (Dec 28, 2026)
-# Fallback only, used when Gemini TTS fails: Microsoft's Egyptian voices.
-EDGE_FALLBACK_VOICE = "ar-EG-ShakirNeural"
 
 # Style hint: the model otherwise drifts into MSA even when the text is Egyptian.
 TTS_STYLE = (
@@ -40,9 +40,34 @@ TTS_STYLE = (
 )
 
 STT_PROMPT = (
-    "فرّغ الكلام اللي في الملف الصوتي ده بالحرف، بالعربي المصري، من غير أي تعليق "
-    "أو شرح. لو الكلام مش مسموع قول: غير واضح. اكتب النص بس."
+    "فرّغ الكلام اللي في الملف الصوتي ده بالحرف، بالعربي المصري. "
+    "لو الملف فيه سكوت أو ضوضاء أو مفيش كلام مفهوم، متخترعش أي جملة. "
+    "رد بـJSON بس بالشكل ده: {\"speech\": true, \"transcript\": \"النص هنا\"} "
+    "أو {\"speech\": false, \"transcript\": \"\"} لو مفيش كلام."
 )
+
+# جمل بيعملها الموديل من دماغه على السكوت أو الضوضاء، ومش كلام المستخدم.
+HALLUCINATIONS = (
+    "يرجى رفع الملف",
+    "رفع الملف الصوتي",
+    "الملف الصوتي",
+    "شكرا لاستماعك",
+    "شكرًا لاستماعك",
+    "لا يوجد صوت",
+    "لم يتم تقديم",
+    "من فضلك قدم",
+    "اتفضل",
+    "أهلاً بك. يرجى",
+    "مرحبا بك",
+    "الرجاء تقديم",
+    "transcript",
+    "subtitle",
+    "caption",
+)
+
+# A recording quieter than this is silence, not speech: 16-bit PCM peak.
+SILENCE_PEAK = 350
+SILENCE_RMS = 60
 
 MAX_TTS_CHARS = 1200
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
@@ -50,6 +75,10 @@ MAX_AUDIO_BYTES = 8 * 1024 * 1024
 
 class VoiceError(RuntimeError):
     """Raised with a message that is safe to show to the app user."""
+
+
+class NoSpeechError(VoiceError):
+    """The recording was silence, noise, or a made-up transcript: nothing to answer."""
 
 
 def clean_for_speech(text: str) -> str:
@@ -66,6 +95,38 @@ def clean_for_speech(text: str) -> str:
     t = re.sub(r"[ \t]+", " ", t)
     t = re.sub(r"\n{2,}", "\n", t)
     return t.strip()[:MAX_TTS_CHARS]
+
+
+def wav_levels(audio: bytes) -> tuple[float, int] | None:
+    """(seconds, peak) for a WAV recording, or None when it is not WAV.
+
+    The app sends 16 kHz mono WAV, so the levels are read straight from the
+    samples: a recording with almost no signal is silence, and silence must never
+    become a transcript.
+    """
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as w:
+            frames = w.getnframes()
+            rate = w.getframerate() or 1
+            width = w.getsampwidth()
+            channels = w.getnchannels() or 1
+            raw = w.readframes(frames)
+    except Exception:
+        return None
+    if not raw or width != 2:
+        return None
+    samples = memoryview(raw).cast("h")
+    peak = max((abs(x) for x in samples), default=0)
+    seconds = frames / rate
+    return seconds, int(peak)
+
+
+def looks_invented(text: str) -> bool:
+    """A transcript that talks about the file instead of the user's speech."""
+    low = text.strip().lower()
+    if len(low) < 2:
+        return True
+    return any(bad in low for bad in HALLUCINATIONS)
 
 
 def _pcm_to_wav(pcm: bytes, rate: int = 24000) -> bytes:
@@ -90,23 +151,52 @@ def _gemini_models() -> list[str]:
     return out
 
 
-async def _edge_tts(text: str) -> bytes | None:
-    """Free fallback: Microsoft's ar-EG neural voice, no key needed."""
+_tts_models_cache: tuple[float, list[str]] | None = None
+TTS_MODEL_CACHE_SECONDS = 3600
+
+
+async def available_tts_models(force: bool = False) -> list[str]:
+    """Model ids that can actually speak, read from the live model list.
+
+    Gemini retires model names without notice; hard-coding them is how /health
+    ends up claiming a voice that no longer exists. The list is cached for an
+    hour, and an empty answer means this key cannot speak at all.
+    """
+    global _tts_models_cache
+    now = time.monotonic()
+    if not force and _tts_models_cache and now - _tts_models_cache[0] < TTS_MODEL_CACHE_SECONDS:
+        return _tts_models_cache[1]
+    key = settings.gemini_api_key
+    if not key:
+        return []
     try:
-        import edge_tts  # optional dependency
-    except ImportError:
-        return None
-    try:
-        comm = edge_tts.Communicate(text, EDGE_FALLBACK_VOICE)
-        buf = io.BytesIO()
-        async for chunk in comm.stream():
-            if chunk.get("type") == "audio":
-                buf.write(chunk["data"])
-        data = buf.getvalue()
-        return data if len(data) > 2000 else None
-    except Exception as exc:
-        log.warning("edge-tts fallback failed: %s", exc)
-        return None
+        async with httpx.AsyncClient(timeout=20) as client:
+            res = await client.get(
+                f"{PROVIDERS['gemini'].base_url}/models",
+                params={"key": key, "pageSize": 200},
+            )
+    except httpx.HTTPError as exc:
+        log.warning("model list failed: %s", exc)
+        return _tts_models_cache[1] if _tts_models_cache else []
+    if res.status_code != 200:
+        log.warning("model list HTTP %s: %s", res.status_code, res.text[:160])
+        return _tts_models_cache[1] if _tts_models_cache else []
+    found: list[str] = []
+    for model in res.json().get("models", []) or []:
+        name = str(model.get("name", "")).split("/")[-1]
+        methods = model.get("supportedGenerationMethods") or []
+        if "tts" in name.lower() and "generateContent" in methods:
+            found.append(name)
+    _tts_models_cache = (now, found)
+    log.info("TTS models available: %s", found or "none")
+    return found
+
+
+async def tts_available() -> bool:
+    """True only when this server can really speak right now."""
+    if not settings.gemini_api_key:
+        return False
+    return bool(await available_tts_models())
 
 
 async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, str]:
@@ -128,8 +218,10 @@ async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, s
     }
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     errors: list[str] = []
+    live = await available_tts_models()
+    models = [*live, *[m for m in TTS_MODELS if m not in live]]
     async with httpx.AsyncClient(timeout=max(settings.ai_timeout_seconds, 60)) as client:
-        for model in TTS_MODELS:
+        for model in models:
             try:
                 r = await client.post(
                     f"{PROVIDERS['gemini'].base_url}/models/{model}:generateContent",
@@ -158,18 +250,51 @@ async def synthesize(text: str, voice: str | None = None) -> tuple[bytes, str, s
     log.warning("Gemini TTS failed: %s", " | ".join(errors))
     # No Microsoft fallback: Mohamed rejected that voice. The app shows the text
     # reply and says quietly that voice is unavailable for now.
+    if not live:
+        raise VoiceError("الصوت مش متاح دلوقتي على السيرفر — الرد مكتوب قدامك.")
     raise VoiceError("الصوت مش متاح دلوقتي — الرد مكتوب قدامك.")
 
 
+def _parse_transcript(raw: str) -> tuple[bool, str]:
+    """Read the model's JSON answer; a plain-text answer still counts."""
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+        except Exception:
+            data = None
+        if isinstance(data, dict) and "speech" in data:
+            transcript = str(data.get("transcript") or "").strip()
+            return bool(data.get("speech")) and bool(transcript), transcript
+    return bool(text), text
+
+
 async def transcribe(audio: bytes, mime: str = "audio/wav") -> str:
-    """Return the transcript of a short recording (Egyptian Arabic)."""
-    key = settings.gemini_api_key
-    if not key:
-        raise VoiceError("التفريغ مش متاح دلوقتي: مفتاح Gemini مش مضبوط على السيرفر.")
+    """Return the transcript of a short recording (Egyptian Arabic).
+
+    Raises NoSpeechError when there is nothing to transcribe. Silence is caught
+    twice: from the WAV levels before any model is asked, and from the answer
+    itself, so a model that "hears" words in silence cannot get through.
+    """
     if not audio:
         raise VoiceError("مفيش صوت وصلني.")
     if len(audio) > MAX_AUDIO_BYTES:
         raise VoiceError("التسجيل طويل أوي. سجّل ٣٠ ثانية بالكتير.")
+
+    # Silence is decided from the samples, before any key or model is involved.
+    levels = wav_levels(audio)
+    if levels is not None:
+        seconds, peak = levels
+        log.info("recording %.1fs, peak %s", seconds, peak)
+        if seconds < 0.35 or peak < SILENCE_PEAK:
+            raise NoSpeechError("مش سامعك كويس. قرّب من المايك واتكلم تاني.")
+
+    key = settings.gemini_api_key
+    if not key:
+        raise VoiceError("التفريغ مش متاح دلوقتي: مفتاح Gemini مش مضبوط على السيرفر.")
 
     body = {
         "contents": [
@@ -205,7 +330,11 @@ async def transcribe(audio: bytes, mime: str = "audio/wav") -> str:
                     errors.append(f"{model}: unexpected response")
                     continue
                 if text:
-                    return text
+                    speech, transcript = _parse_transcript(text)
+                    if not speech or looks_invented(transcript):
+                        log.info("transcript rejected as no-speech: %r", text[:120])
+                        raise NoSpeechError("مش سامعك كويس. جرّب تسجّل تاني بصوت أوضح.")
+                    return transcript
                 errors.append(f"{model}: empty transcript")
                 continue
             if r.status_code in (401, 403):

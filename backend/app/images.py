@@ -26,13 +26,16 @@ import urllib.parse
 from collections import OrderedDict
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 
+from .auth import require_quota
 from .config import settings
 
 log = logging.getLogger("mh_ai.images")
 
+# Quota is taken on the two endpoints that actually draw a picture; re-opening a
+# stored image (or a reload of the chat) must not spend the daily image budget.
 router = APIRouter()
 
 POLLINATIONS_URL = "https://image.pollinations.ai/prompt/{prompt}"
@@ -58,6 +61,12 @@ ARABIC = re.compile(r"[\u0600-\u06FF]")
 _CACHE: "OrderedDict[tuple, tuple[bytes, str, str, str | None]]" = OrderedDict()
 _CACHE_MAX = 24
 
+# id -> (bytes, mime, provider, source). The id goes in the link the app keeps,
+# so opening that link later returns this exact picture instead of drawing a
+# different one from the same prompt.
+_STORE: "OrderedDict[str, tuple[bytes, str, str, str | None]]" = OrderedDict()
+_STORE_MAX = 32
+
 # Pollinations is rate-limited per network, so remember when it last answered
 # and skip it when the next free slot is still far away.
 _pollinations_last = 0.0
@@ -67,6 +76,54 @@ _gemini_off_until = 0.0          # set when the key cannot draw, to stop retryin
 
 class ImageError(Exception):
     """Carries a short Egyptian-Arabic message the app can show as-is."""
+
+
+class ImageInputError(ImageError):
+    """The request itself is wrong (empty prompt, bad style): a 400, not a 502."""
+
+
+def image_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) read from the file header: PNG, JPEG, WebP or GIF.
+
+    The real size matters: the app draws the bubble from these numbers, and a
+    hard-coded 1024 next to a 768-pixel picture makes the layout jump.
+    """
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            kind = data[12:16]
+            if kind == b"VP8 ":
+                w = int.from_bytes(data[26:28], "little") & 0x3FFF
+                h = int.from_bytes(data[28:30], "little") & 0x3FFF
+                return w, h
+            if kind == b"VP8L":
+                bits = int.from_bytes(data[21:25], "little")
+                return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+            if kind == b"VP8X":
+                w = int.from_bytes(data[24:27], "little") + 1
+                h = int.from_bytes(data[27:30], "little") + 1
+                return w, h
+            return None
+        if data[:2] == b"\xff\xd8":
+            i = 2
+            while i < len(data) - 9:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    h = int.from_bytes(data[i + 5 : i + 7], "big")
+                    w = int.from_bytes(data[i + 7 : i + 9], "big")
+                    return w, h
+                length = int.from_bytes(data[i + 2 : i + 4], "big")
+                i += 2 + (length if length >= 2 else 2)
+            return None
+    except Exception:
+        return None
+    return None
 
 
 def _side(value: int | None) -> int:
@@ -80,6 +137,15 @@ def _remember(key: tuple, value: tuple[bytes, str, str, str | None]) -> None:
     _CACHE.move_to_end(key)
     while len(_CACHE) > _CACHE_MAX:
         _CACHE.popitem(last=False)
+
+
+def _store_image(data: bytes, ctype: str, provider: str, source: str | None) -> str:
+    image_id = hashlib.sha256(data).hexdigest()[:20]
+    _STORE[image_id] = (data, ctype, provider, source)
+    _STORE.move_to_end(image_id)
+    while len(_STORE) > _STORE_MAX:
+        _STORE.popitem(last=False)
+    return image_id
 
 
 def _wiki_lang(query: str) -> str:
@@ -290,9 +356,11 @@ async def make_image(
     seed: int | None = None,
 ) -> tuple[bytes, str, str, str | None]:
     """Returns (bytes, content_type, provider, source_page_url)."""
-    text = prompt.strip()
+    text = (prompt or "").strip()
     if len(text) < 2:
-        raise ImageError("اكتب وصف الصورة الأول.")
+        raise ImageInputError("اكتب وصف الصورة الأول.")
+    if style not in ("ai", "real"):
+        raise ImageInputError("نوع الصورة لازم يكون ai أو real.")
 
     width, height = _side(width), _side(height)
     if seed is None:
@@ -331,14 +399,12 @@ async def make_image(
                     notes.append(str(exc))
                     log.warning("pollinations failed: %s", exc)
 
-        # 3) A real photo is better than nothing, and always available.
+        # No photo fallback on the generated path: a random Wikipedia picture
+        # of something else is worse than saying the picture could not be made.
         if result is None:
-            log.info("falling back to a real photo (%s)", " | ".join(notes))
-            try:
-                result = await _real_photo(text)
-            except ImageError as real_exc:
-                busy = next((note for note in notes if "٤٥" in note), "")
-                raise ImageError(busy or str(real_exc)) from real_exc
+            log.info("image generation failed (%s)", " | ".join(notes))
+            busy = next((note for note in notes if "٤٥" in note), "")
+            raise ImageError(busy or "مش قادر أولّد الصورة دلوقتي. جرّب تاني بعد شوية.")
 
     _remember(key, result)
     return result
@@ -352,54 +418,71 @@ class ImageIn(BaseModel):
     seed: int | None = None
 
 
+def _image_headers(provider: str, source: str | None, size: int) -> dict[str, str]:
+    headers = {
+        "Cache-Control": "private, max-age=86400",
+        "X-Image-Provider": provider,
+        "Content-Length": str(size),
+    }
+    if source:
+        headers["X-Image-Source"] = source
+    return headers
+
+
 @router.get("/api/image")
 async def image_bytes(
-    prompt: str = Query(..., description="What the picture should show"),
+    _user=Depends(require_quota("image")),
+    prompt: str = Query("", description="What the picture should show"),
     style: str = Query("ai", description="ai = generated, real = a real photo"),
     width: int | None = Query(None),
     height: int | None = Query(None),
     seed: int | None = Query(None),
 ):
-    """The picture itself, ready for an <img src>."""
+    """The picture itself, drawn now (or taken from the cache)."""
     try:
         data, ctype, provider, source = await make_image(prompt, style, width, height, seed)
+    except ImageInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ImageError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    headers = {
-        "Cache-Control": "public, max-age=86400",
-        "X-Image-Provider": provider,
-        "Content-Length": str(len(data)),
-    }
-    if source:
-        headers["X-Image-Source"] = source
-    return Response(content=data, media_type=ctype, headers=headers)
+    return Response(content=data, media_type=ctype, headers=_image_headers(provider, source, len(data)))
+
+
+@router.get("/api/image/{image_id}")
+async def image_by_id(image_id: str):
+    """The exact picture an earlier request produced, byte for byte."""
+    found = _STORE.get(image_id)
+    if not found:
+        raise HTTPException(
+            status_code=404,
+            detail="الصورة دي مش متخزنة عندي خلاص. اطلبها تاني وأنا أعملها.",
+        )
+    data, ctype, provider, source = found
+    return Response(content=data, media_type=ctype, headers=_image_headers(provider, source, len(data)))
 
 
 @router.post("/api/image")
-async def image_json(payload: ImageIn):
-    """Generate a picture and hand back a link the app can show and keep."""
+async def image_json(payload: ImageIn, _user=Depends(require_quota("image"))):
+    """Generate a picture and hand back a link to that exact picture."""
     try:
         data, ctype, provider, source = await make_image(
             payload.prompt, payload.style, payload.width, payload.height, payload.seed
         )
+    except ImageInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ImageError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    query = {
-        "prompt": payload.prompt.strip(),
-        "style": payload.style,
-        "width": str(_side(payload.width)),
-        "height": str(_side(payload.height)),
-    }
-    if payload.seed is not None:
-        query["seed"] = str(payload.seed)
+    image_id = _store_image(data, ctype, provider, source)
+    width, height = image_size(data) or (_side(payload.width), _side(payload.height))
     return {
         "prompt": payload.prompt.strip(),
-        "provider": provider,               # pollinations | wikimedia
-        "image_url": "/api/image?" + urllib.parse.urlencode(query),
+        "provider": provider,               # gemini | pollinations | wikimedia
+        "image_url": f"/api/image/{image_id}",
+        "image_id": image_id,
         "source_url": source,               # the article/file page, for real photos
         "mime": ctype,
         "bytes": len(data),
-        "width": _side(payload.width),
-        "height": _side(payload.height),
+        "width": width,
+        "height": height,
     }

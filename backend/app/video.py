@@ -31,12 +31,13 @@ import secrets
 import time
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from .ai import PROVIDERS
+from .auth import require_quota
 from .config import settings
-from .voice import VoiceError, synthesize
+from .voice import VoiceError, synthesize, tts_available
 
 log = logging.getLogger("mh_ai.video")
 
@@ -51,7 +52,7 @@ DEFAULT_SCENES = 6
 ESTIMATED_CHARS_PER_SECOND = 13.5   # Egyptian Arabic speech, rough on purpose
 
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_quota("video"))])
 
 
 class VideoError(RuntimeError):
@@ -164,7 +165,10 @@ async def narrate(scenes: list[dict]) -> dict:
     try:
         audio, voice_name, mime = await synthesize(text, settings.video_voice)
     except VoiceError as exc:
-        raise VideoError(f"الصوت مش راضي يتولد: {exc}") from exc
+        raise VideoError(
+            "الفيديو مش متاح دلوقتي: الصوت (التعليق) مش شغال على السيرفر، "
+            "ومن غيره مفيش فيديو. جرّب تاني بعد شوية."
+        ) from exc
     return {"audio": audio, "mime": mime, "voice": voice_name}
 
 
@@ -487,6 +491,16 @@ async def make_video(payload: VideoIn, request: Request):
     (2-4 minutes) - poll GET /api/video/{job_id} for that.
     """
     _check_key(request)
+    if not settings.github_token:
+        raise HTTPException(
+            status_code=503,
+            detail="الفيديو مش متاح دلوقتي: رندر الفيديو مش مربوط على السيرفر.",
+        )
+    if not await tts_available():
+        raise HTTPException(
+            status_code=503,
+            detail="الفيديو مش متاح دلوقتي: التعليق الصوتي مش شغال على السيرفر.",
+        )
     try:
         return await produce_video(payload.topic, payload.seconds, payload.scenes)
     except VideoError as exc:

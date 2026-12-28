@@ -87,6 +87,30 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  /// Device token: the backend gives this device an account on first use and
+  /// every call carries the token. Nothing here is shown to the user.
+  String? _token;
+
+  Future<String?> _ensureToken() async {
+    final cached = _token;
+    if (cached != null) return cached;
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$apiBase/api/auth/device'),
+            headers: {'Content-Type': 'application/json; charset=utf-8'},
+            body: jsonEncode({'device': 'flutter-app'}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      _token = body['token'] as String?;
+    } catch (_) {
+      _token = null;
+    }
+    return _token;
+  }
+
   Future<void> _send(String raw) async {
     final text = raw.trim();
     if (text.isEmpty || _busy) return;
@@ -103,10 +127,14 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollToEnd();
 
     try {
+      final token = await _ensureToken();
       final res = await http
           .post(
             Uri.parse('$apiBase/api/chat'),
-            headers: {'Content-Type': 'application/json; charset=utf-8'},
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              if (token != null) 'Authorization': 'Bearer $token',
+            },
             body: jsonEncode({'message': text, 'history': history}),
           )
           .timeout(const Duration(seconds: 60));

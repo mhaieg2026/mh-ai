@@ -18,6 +18,18 @@ from app.main import app  # noqa: E402
 
 client = TestClient(app)
 
+_token: str | None = None
+
+
+def bearer() -> dict[str, str]:
+    """A device token for the suite, taken the same way the browser takes one."""
+    global _token
+    if _token is None:
+        r = client.post("/api/auth/device", json={"device": "pytest-smoke"})
+        assert r.status_code == 200, r.text
+        _token = r.json()["token"]
+    return {"Authorization": f"Bearer {_token}"}
+
 
 def test_health_ok():
     r = client.get("/health")
@@ -43,6 +55,7 @@ def test_file_extract_reads_arabic_text():
     r = client.post(
         "/api/file/extract",
         files={"file": ("probe.txt", io.BytesIO(data), "text/plain")},
+        headers=bearer(),
     )
     assert r.status_code == 200
     body = r.json()
@@ -51,13 +64,13 @@ def test_file_extract_reads_arabic_text():
 
 
 def test_empty_chat_message_rejected():
-    r = client.post("/api/chat", json={"message": "   "})
+    r = client.post("/api/chat", json={"message": "   "}, headers=bearer())
     assert r.status_code == 400
 
 
 def test_chat_without_key_fails_cleanly():
     """من غير مفتاح، المسار لازم يرجّع 502 مفهوم — مش 500 ومش traceback."""
-    r = client.post("/api/chat", json={"message": "أهلاً"})
+    r = client.post("/api/chat", json={"message": "أهلاً"}, headers=bearer())
     assert r.status_code in (200, 502)
     if r.status_code == 502:
         assert r.json()["detail"] == "AI provider unavailable"
@@ -79,7 +92,7 @@ def test_health_reports_database_state():
 def test_long_chat_message_is_rejected_in_arabic():
     from app.main import MAX_MESSAGE_CHARS
 
-    r = client.post("/api/chat", json={"message": "ا" * (MAX_MESSAGE_CHARS + 1)})
+    r = client.post("/api/chat", json={"message": "ا" * (MAX_MESSAGE_CHARS + 1)}, headers=bearer())
     assert r.status_code == 400
     assert "طويلة" in r.json()["detail"]
 
@@ -87,7 +100,7 @@ def test_long_chat_message_is_rejected_in_arabic():
 def test_long_tts_text_is_rejected_in_arabic():
     from app.main import MAX_TTS_CHARS
 
-    r = client.post("/api/tts", json={"text": "ا" * (MAX_TTS_CHARS + 1)})
+    r = client.post("/api/tts", json={"text": "ا" * (MAX_TTS_CHARS + 1)}, headers=bearer())
     assert r.status_code == 400
     assert "طويل" in r.json()["detail"]
 
@@ -95,5 +108,91 @@ def test_long_tts_text_is_rejected_in_arabic():
 def test_oversized_voice_payload_is_rejected():
     from app.main import MAX_AUDIO_B64_CHARS
 
-    r = client.post("/api/voice", json={"audio_b64": "A" * (MAX_AUDIO_B64_CHARS + 4)})
+    r = client.post("/api/voice", json={"audio_b64": "A" * (MAX_AUDIO_B64_CHARS + 4)}, headers=bearer())
     assert r.status_code == 413
+
+
+def test_ai_routes_refuse_anonymous_callers():
+    """No token, no answer: the free quota must not be spendable by strangers."""
+    assert client.post("/api/chat", json={"message": "أهلاً"}).status_code == 401
+    assert client.post("/api/tts", json={"text": "أهلاً"}).status_code == 401
+    assert client.get("/api/search", params={"q": "test"}).status_code == 401
+    assert client.get("/api/image", params={"prompt": "test"}).status_code == 401
+    # The WhatsApp webhook keeps its own rule (signature), not this one.
+    assert client.get("/api/whatsapp/webhook").status_code != 401
+
+
+def test_ai_routes_accept_a_device_token():
+    """With a token the same route gets past the guard to its own validation."""
+    r = client.get("/api/search", params={"q": "test"}, headers=bearer())
+    assert r.status_code != 401
+
+
+def test_security_headers_are_present():
+    r = client.get("/health")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+
+
+def test_bad_body_is_a_400_in_arabic():
+    r = client.post("/api/chat", json={}, headers=bearer())
+    assert r.status_code == 400
+    assert "الطلب" in r.json()["detail"]
+
+
+def test_empty_search_and_image_are_400_not_502():
+    r = client.get("/api/search", params={"q": ""}, headers=bearer())
+    assert r.status_code == 400
+    assert "اكتب" in r.json()["detail"]
+    r = client.post("/api/image", json={"prompt": ""}, headers=bearer())
+    assert r.status_code == 400
+
+
+def test_silence_is_not_transcribed():
+    """Two seconds of silence must come back as 'I can't hear you', not words."""
+    import base64
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 16000 * 2)
+    r = client.post(
+        "/api/voice",
+        json={"audio_b64": base64.b64encode(buf.getvalue()).decode(), "mime": "audio/wav"},
+        headers=bearer(),
+    )
+    assert r.status_code == 422
+    assert "سامعك" in r.json()["detail"]
+
+
+def test_chat_prompt_carries_today():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.ai import now_block, system_prompt_now
+
+    today = datetime.now(ZoneInfo("Africa/Cairo"))
+    block = now_block()
+    assert f"{today.day}/{today.month}/{today.year}" in block
+    assert block in system_prompt_now()
+
+
+def test_image_size_is_read_from_the_bytes():
+    import struct
+    import zlib
+
+    from app.images import image_size
+
+    ihdr = b"IHDR" + struct.pack(">II", 768, 512) + b"\x08\x02\x00\x00\x00"
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", 13)
+        + ihdr
+        + struct.pack(">I", zlib.crc32(ihdr) & 0xFFFFFFFF)
+    )
+    assert image_size(png) == (768, 512)
+    assert image_size(b"not an image") is None
