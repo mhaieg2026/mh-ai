@@ -26,6 +26,8 @@ from .db import get_engine, get_session, init_db
 from sqlalchemy.orm import Session as OrmSession
 from .config import settings
 from . import conversations, personas
+from . import media
+from .artifacts import router as artifacts_router
 from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
@@ -101,6 +103,9 @@ app.include_router(search_router)
 
 # Files: read a PDF/Word/picture, summarise it, translate it.
 app.include_router(files_router)
+# Every file the chat makes (picture, voice, video): kept with the conversation
+# and downloadable from /api/artifacts/{id}/file.
+app.include_router(artifacts_router)
 # Shorts: script + narration + photos, rendered by GitHub Actions.
 app.include_router(video_router)
 
@@ -283,6 +288,28 @@ async def chat(
             db, user.id, conversations.make_title(text), chosen
         )
     conversations.add_message(db, conversation.id, "user", text)
+    # A picture, a voice or a short video asked for in words: made here, saved
+    # with this conversation, and drawn by the app from the artifact it gets
+    # back. Anything else is ordinary talk and goes to the model.
+    media_request = media.detect(text)
+    if media_request is not None:
+        reply, artifact = await media.handle(user.id, conversation.id, media_request, history)
+        conversations.add_message(
+            db,
+            conversation.id,
+            "assistant",
+            reply,
+            provider="media",
+            meta={"artifact": artifact} if artifact else None,
+        )
+        return {
+            "provider": "media",
+            "reply": reply,
+            "artifact": artifact,
+            "conversation_id": conversation.id,
+            "persona": conversations.persona_of(conversation),
+            "title": conversation.title or conversations.make_title(text),
+        }
     try:
         reply, provider = await generate_reply(
             text, history, system=personas.system_prompt(chosen)
@@ -384,12 +411,18 @@ def _begin_turn(
         db.close()
 
 
-def _store_reply(conversation_id: str, reply: str) -> None:
+def _store_reply(conversation_id: str, reply: str, meta: dict | None = None,
+                 provider: str | None = None) -> None:
     """Save the finished answer in its thread. A failure here must not lose it."""
     db = OrmSession(get_engine())
     try:
         conversations.add_message(
-            db, conversation_id, "assistant", reply, provider=active_provider()
+            db,
+            conversation_id,
+            "assistant",
+            reply,
+            provider=provider or active_provider(),
+            meta=meta,
         )
     except Exception:
         log.exception("could not store the streamed reply")
@@ -450,6 +483,47 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
                 payload.persona,
             )
         )
+        # A picture, a voice or a short video: made here and sent back in one
+        # piece, then kept with the thread like any other answer.
+        media_request = media.detect(text)
+        if media_request is not None:
+            try:
+                turn = await turn_task
+            except _TurnRefused as exc:
+                yield _sse({"error": exc.detail, "status": exc.status})
+                return
+            except Exception:
+                log.exception("chat stream: the media turn could not start")
+                yield _sse({"error": "مش قادر أجهّز الطلب دلوقتي. جرّب تاني."})
+                return
+            try:
+                reply, artifact = await media.handle(
+                    user_id,
+                    turn["conversation_id"],
+                    media_request,
+                    browser_history or turn["history"],
+                )
+            except Exception as exc:
+                log.error("media turn failed: %s", exc)
+                yield _sse({"error": "معلش، مش قادر أطلع ده دلوقتي. جرّب تاني."})
+                return
+            await asyncio.to_thread(
+                _store_reply,
+                turn["conversation_id"],
+                reply,
+                {"artifact": artifact} if artifact else None,
+                "media",
+            )
+            yield _sse({"delta": reply})
+            if artifact:
+                yield _sse({"artifact": artifact})
+            yield _sse({
+                "done": True,
+                "conversation_id": turn["conversation_id"],
+                "title": turn["title"],
+                "persona": turn.get("persona") or persona_id,
+            })
+            return
         turn: dict | None = None
         pieces: list[str] = []
         try:

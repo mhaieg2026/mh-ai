@@ -66,6 +66,29 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, created_at);
 
+-- ٤.٥) المخرجات اللي الشات بيعملها: صورة، صوت، فيديو قصير
+-- البيانات نفسها (data) بتتخزن في الصف نفسه: Render Free مالوش ديسك دائم،
+-- وأي ملف على الديسك بيتمسح مع كل نشر ومع كل سكون. الفيديو استثناء: بيتعمل
+-- رندر على GitHub Actions والصف بيحفظ لينك الملف (source_url) ويفضل
+-- status = 'rendering' لحد ما الفيديو يخلص.
+CREATE TABLE IF NOT EXISTS artifacts (
+  id              TEXT NOT NULL PRIMARY KEY,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+  kind            TEXT NOT NULL,                  -- image | audio | video
+  mime            TEXT NOT NULL,
+  filename        TEXT NOT NULL,
+  byte_size       INTEGER NOT NULL DEFAULT 0,
+  provider        TEXT,
+  status          TEXT NOT NULL DEFAULT 'ready',  -- ready | rendering | failed
+  source_url      TEXT,
+  data            BYTEA,
+  meta            JSONB,
+  created_at      BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_conv ON artifacts(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_artifact_user ON artifacts(user_id, created_at DESC);
+
 -- ٥) المهام
 -- lease_owner/lease_expires_at: قفل عامل واحد بس (بيمنع عاملين ينفذوا نفس المهمة،
 --   وبيخلي المهمة اليتيمة (عامل مات) تتحرر لوحدها بعد انتهاء الـlease).

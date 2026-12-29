@@ -327,6 +327,7 @@
   .imgbubble .cap{font-size:12px;color:var(--gray);margin-top:7px;line-height:1.5}
   .imgbubble .acts{display:flex;gap:10px;margin-top:6px;flex-wrap:wrap}
   .imgbubble .acts button,.imgbubble .acts a{background:none;border:0;color:var(--gold);font-family:inherit;font-size:12.5px;cursor:pointer;padding:0;text-decoration:none}
+  .mediabubble audio,.mediabubble video{display:block;width:100%;max-width:320px;border-radius:12px;background:#0c0d10}
   .res{display:flex;flex-direction:column;gap:9px}
   .res .item{border-top:1px solid var(--line);padding-top:8px}
   .res .item:first-child{border-top:0;padding-top:0}
@@ -512,6 +513,7 @@ const KEY = 'mh_ai_history_v1';
 let history = [];          /* this conversation's tail, for the voice turn */
 let convId = null;         /* the open conversation on the server */
 let busy = false;
+let lastArtifact = null;   /* what the chat just made: picture, voice or video */
 
 /* ---------- helpers ---------- */
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -756,7 +758,9 @@ const SUGGESTIONS = [
   'لخّصلي نص طويل',
   'ترجملي جملة للإنجليزي',
   'اكتبلي رسالة اعتذار لصاحب',
-  'اشرحلي فكرة بسيطة'
+  'اشرحلي فكرة بسيطة',
+  'اعمل صورة لقطة بتلعب في حديقة',
+  'اقرا بصوت: النهاردة يوم جميل'
 ];
 
 function showWelcome(){
@@ -766,7 +770,7 @@ function showWelcome(){
   hi.className = 'hi'; hi.textContent = 'أهلاً بيك في MH AI';
   const sub = document.createElement('div');
   sub.className = 'sub';
-  sub.textContent = 'أنا MH AI. اطلب مني تلخيص، ترجمة، شرح، أو كتابة رسالة — وبرد عليك بالعامية المصرية.';
+  sub.textContent = 'أنا MH AI. اطلب مني تلخيص، ترجمة، شرح، أو كتابة رسالة — وكمان صورة أو صوت أو فيديو قصير، وبرد عليك بالعامية المصرية.';
   const chips = document.createElement('div');
   chips.className = 'chips';
   SUGGESTIONS.forEach(t => {
@@ -899,6 +903,7 @@ async function ask(text, opts){
        start at all, the ordinary request below still answers. */
     let streamed = '';
     let live = null;
+    lastArtifact = null;
     try {
       const { row, bubble } = makeRow('bot');
       chat.appendChild(row); scrollDown(true);
@@ -921,10 +926,14 @@ async function ask(text, opts){
       if (!ok) throw { status, detail: data && data.detail };
       reply = ((data && data.reply) || '').trim();
       if (data && data.conversation_id) convId = data.conversation_id;
+      if (data && data.artifact) lastArtifact = data.artifact;
     }
     if (!reply) throw { status: 502, detail: null };
     if (live) live.row.remove();
     addBubble(fmt(reply), 'bot', { html:true, raw: reply });
+    /* A picture, a voice or a short video: the server already made it and kept
+       it with this conversation, so the bubble just loads and downloads it. */
+    if (lastArtifact) addArtifactBubble(lastArtifact);
     history.push({ role:'assistant', content: reply });
     loadConversations();
     setOnline(true);
@@ -996,6 +1005,84 @@ function addImageBubble(url, caption, sourceUrl, prompt){
       wrap.innerHTML = '<div class="cap">معلش، الصورة مش راضية تتحمّل.</div>';
     }
   })();
+}
+
+/* ---------- what the chat makes: a picture, a voice, a short video ---------- */
+/* Every one of them is stored with the conversation and comes back from
+   /api/artifacts/{id}/file with the user's own token, so the bubble fetches the
+   bytes with the header and shows them from a blob URL. The same URL is the
+   download, so what you see is exactly what you save. */
+function addArtifactBubble(art){
+  if (!art || !art.id) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'imgbubble mediabubble';
+  const holder = document.createElement('div');
+  wrap.appendChild(holder);
+  const cap = document.createElement('div');
+  cap.className = 'cap';
+  cap.textContent = art.kind === 'image'
+    ? (art.prompt ? 'صورة: ' + art.prompt : 'الصورة جاهزة')
+    : art.kind === 'audio'
+      ? ('صوت' + (art.duration_s ? ' — ' + Math.round(art.duration_s) + ' ثانية' : ''))
+      : ('فيديو: ' + (art.title || art.prompt || ''));
+  wrap.appendChild(cap);
+  const acts = document.createElement('div');
+  acts.className = 'acts';
+  wrap.appendChild(acts);
+  addNodeRow(wrap);
+
+  if (art.kind === 'video' && art.status !== 'ready'){
+    /* The render runs on GitHub Actions; it takes a couple of minutes. */
+    cap.textContent = 'الفيديو بيترندر دلوقتي — هيظهر هنا لوحده أول ما يخلص.';
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries += 1;
+      if (tries > 40){
+        clearInterval(timer);
+        cap.textContent = 'الرندر واخد وقت أطول من المتوقع. افتح المحادثة تاني بعد شوية وهتلاقيه جاهز.';
+        return;
+      }
+      try {
+        const res = await apiFetch('/api/artifacts/' + art.id);
+        if (!res.ok) return;
+        const fresh = await res.json();
+        if (fresh.status === 'ready'){ clearInterval(timer); wrap.remove(); addArtifactBubble(fresh); }
+      } catch(e){}
+    }, 15000);
+    return wrap;
+  }
+
+  (async () => {
+    try {
+      const res = await apiFetch(art.url);
+      if (!res.ok) throw new Error('artifact ' + res.status);
+      const blob = URL.createObjectURL(await res.blob());
+      if (art.kind === 'image'){
+        const img = document.createElement('img');
+        img.alt = art.prompt || 'صورة'; img.loading = 'lazy'; img.src = blob;
+        holder.appendChild(img);
+      } else if (art.kind === 'audio'){
+        const audio = document.createElement('audio');
+        audio.controls = true; audio.src = blob;
+        holder.appendChild(audio);
+      } else {
+        const video = document.createElement('video');
+        video.controls = true; video.playsInline = true; video.src = blob;
+        holder.appendChild(video);
+      }
+      const dl = document.createElement('a');
+      dl.href = blob; dl.download = art.filename || ('MH-' + art.kind);
+      dl.textContent = 'تحميل';
+      acts.appendChild(dl);
+      const open = document.createElement('a');
+      open.href = blob; open.target = '_blank'; open.rel = 'noopener';
+      open.textContent = art.kind === 'image' ? 'افتح الصورة' : 'افتح';
+      acts.appendChild(open);
+    } catch(e){
+      cap.textContent = 'معلش، الملف مش راضي يتحمّل. افتح المحادثة تاني وجرّب.';
+    }
+  })();
+  return wrap;
 }
 
 function addResultsBubble(data){
@@ -1862,6 +1949,7 @@ async function streamChat(text, body, onDelta){
       try { ev = JSON.parse(line.slice(5).trim()); } catch(e){ continue; }
       if (ev.delta) onDelta(ev.delta);
       else if (ev.error) throw { status: ev.status, detail: ev.error };
+      else if (ev.artifact) lastArtifact = ev.artifact;
       else if (ev.done) final = ev;
     }
   }
@@ -2081,6 +2169,7 @@ async function openConversation(id){
       history.push({ role:'user', content: m.content });
     } else if (m.role === 'assistant'){
       addBubble(fmt(m.content), 'bot', { html:true, raw: m.content });
+      if (m.meta && m.meta.artifact) addArtifactBubble(m.meta.artifact);
       history.push({ role:'assistant', content: m.content });
     } else if (m.role === 'task'){
       const card = taskCard(m.content || 'مهمة');

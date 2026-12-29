@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Text,
     UniqueConstraint,
     text,
@@ -126,6 +127,37 @@ class Message(Base):
 
 
 Index("idx_msg_conv", Message.conversation_id, Message.created_at)
+
+
+class Artifact(Base):
+    """One file the chat made: a picture, a spoken take, a short video.
+
+    Render Free has no disk, so the bytes live in the row (BYTEA on Postgres).
+    A video is the exception: it renders on GitHub Actions and the row keeps
+    `source_url` and starts as "rendering" until the file lands.
+    """
+
+    __tablename__ = "artifacts"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    conversation_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(Text)                     # image | audio | video
+    mime: Mapped[str] = mapped_column(Text)
+    filename: Mapped[str] = mapped_column(Text)
+    byte_size: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    provider: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'ready'"))
+    source_url: Mapped[str | None] = mapped_column(Text)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    meta_: Mapped[Any | None] = mapped_column("meta", JsonValue, nullable=True)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+
+
+Index("idx_artifact_conv", Artifact.conversation_id, Artifact.created_at)
+Index("idx_artifact_user", Artifact.user_id, Artifact.created_at.desc())
 
 
 class Task(Base):

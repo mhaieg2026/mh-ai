@@ -19,7 +19,7 @@ NOW = 1_800_000_000_000  # beyond 32-bit range on purpose
 TABLES = {
     "users", "sessions", "conversations", "messages", "tasks", "task_steps",
     "memories", "approvals", "audit_log", "usage_counters",
-    "schedules", "invite_codes",
+    "schedules", "invite_codes", "artifacts",
 }
 CASCADED = (
     m.Session, m.Conversation, m.Message, m.Task, m.TaskStep,
