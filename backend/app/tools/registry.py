@@ -247,6 +247,11 @@ class SearchWebParams(_Params):
     limit: int = Field(default=5, ge=1, le=10)
 
 
+class OpenPageParams(_Params):
+    url: str = Field(min_length=3)
+    max_chars: int = Field(default=6000, ge=400, le=6000)
+
+
 class ReadFileParams(_Params):
     file_id: str
     mode: Literal["text", "summary", "translate"] = "text"
@@ -283,6 +288,11 @@ def verify_search_web(result: ToolResult) -> bool:
     return isinstance(items, list) and any(
         isinstance(i, dict) and isinstance(i.get("url"), str) and i["url"].strip() for i in items
     )
+
+
+def verify_open_page(result: ToolResult) -> bool:
+    text = str(result.data.get("text") or "")
+    return len(text) >= 120 and bool(result.data.get("url"))
 
 
 def verify_read_file(result: ToolResult) -> bool:
@@ -430,11 +440,14 @@ def register_default_tools(
     *,
     file_resolver: Callable[[str], tuple[bytes, str, str]] | None = None,
 ) -> None:
-    """Register the seven Phase-1 tools on `registry`."""
+    """Register the Phase-1 tools on `registry`."""
     rows: list[tuple[str, str, type[BaseModel], bool, float, str | None, bool,
                      Callable[[ToolResult], bool], Callable[[dict], ToolResult]]] = [
         ("search_web", "دوّر على النت وهات نتايج بلينكاتها", SearchWebParams, False, 20,
          "search", True, verify_search_web, _lazy("app.search", "web_search")),
+        ("open_page", "افتح لينك على النت واقرا الصفحة نفسها: نصها وأسعارها ولينكاتها",
+         OpenPageParams, False, 40, "search", True, verify_open_page,
+         _lazy("app.webact", "open_page")),
         ("read_file", "اقرا ملف المستخدم أو لخصه أو ترجمه", ReadFileParams, False, 90,
          "file", True, verify_read_file, _read_file_adapter(file_resolver)),
         ("make_image", "اعمل صورة من وصف", MakeImageParams, False, 60,
