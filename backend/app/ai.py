@@ -430,3 +430,92 @@ def decide(
         return asyncio.run(run())
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(lambda: asyncio.run(run())).result(timeout=timeout_s + 10)
+
+
+async def _gemini_stream(
+    p: Provider,
+    text: str,
+    history: list[dict[str, str]] | None,
+    extra: str | None = None,
+    system: str | None = None,
+):
+    """Yield the reply as it is written, instead of waiting for the whole thing."""
+    key = _key_for(p)
+    if not key:
+        raise AIError("missing API key")
+    contents = [
+        {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+        for m in (history or [])
+    ]
+    contents.append({"role": "user", "parts": [{"text": text}]})
+    body = {
+        "system_instruction": {"parts": [{"text": system_prompt_now(extra, system)}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 800},
+    }
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+    errors: list[str] = []
+    async with httpx.AsyncClient(timeout=settings.ai_timeout_seconds) as client:
+        for model in _models_for(p):
+            url = f"{p.base_url}/models/{model}:streamGenerateContent?alt=sse"
+            try:
+                async with client.stream("POST", url, headers=headers, json=body) as res:
+                    if res.status_code != 200:
+                        await res.aread()
+                        errors.append(f"{model}: {res.status_code}")
+                        if res.status_code in (401, 403):
+                            raise AIError(f"auth rejected ({res.status_code})")
+                        continue
+                    got = False
+                    async for line in res.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        chunk = line[5:].strip()
+                        if not chunk or chunk == "[DONE]":
+                            continue
+                        try:
+                            data = json.loads(chunk)
+                        except ValueError:
+                            continue
+                        for part in (data.get("candidates") or [{}])[0].get("content", {}).get("parts", []):
+                            piece = part.get("text")
+                            if piece:
+                                got = True
+                                yield piece
+                    if got:
+                        return
+                    errors.append(f"{model}: empty stream")
+            except AIError:
+                raise
+            except Exception as exc:
+                errors.append(f"{model}: {exc}")
+                continue
+    raise AIError("every model failed -> " + " | ".join(errors))
+
+
+async def stream_reply(
+    text: str,
+    history: list[dict[str, str]] | None = None,
+    extra: str | None = None,
+    system: str | None = None,
+):
+    """Stream the reply when the provider can, else hand over the whole answer.
+
+    The first provider that can stream does it; if none can, the normal call runs
+    and its text arrives in one piece, so the client sees the same shape either way.
+    """
+    for name in provider_chain():
+        provider = PROVIDERS.get(name)
+        if provider is None:
+            continue
+        if provider.kind != "gemini":
+            continue
+        try:
+            async for piece in _gemini_stream(provider, text, history, extra, system):
+                yield piece
+            return
+        except Exception as exc:
+            log.warning("streaming through %s failed: %s", name, exc)
+            break
+    reply, _provider = await generate_reply(text, history, extra=extra, system=system)
+    yield reply

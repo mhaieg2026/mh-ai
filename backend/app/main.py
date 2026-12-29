@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -6,12 +7,18 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
-from .ai import AIError, active_provider, generate_reply, provider_chain
+from .ai import AIError, active_provider, generate_reply, provider_chain, stream_reply
 from .auth import require_quota
 from .auth import router as auth_router
 from .db import get_engine, get_session, init_db
@@ -278,6 +285,74 @@ async def chat(
         "conversation_id": conversation.id,
         "title": conversation.title or conversations.make_title(text),
     }
+
+
+class ChatStreamIn(BaseModel):
+    message: str
+    conversation_id: str | None = None
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(payload: ChatStreamIn, user=Depends(require_quota("chat"))):
+    """The same turn as /api/chat, written out as it is produced.
+
+    Each event carries a piece of the reply; the last one carries the
+    conversation it was stored in. A failure mid-stream ends with an error event
+    instead of a broken connection.
+    """
+    text = (payload.message or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="اكتب رسالتك الأول.")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise HTTPException(
+            status_code=400, detail="الرسالة طويلة أوي. قسّمها على رسالتين وأنا أرد عليهم."
+        )
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    db = OrmSession(get_engine())
+    try:
+        conversation = None
+        if payload.conversation_id:
+            conversation = conversations.owned(db, payload.conversation_id, user.id)
+        history = conversations.context(db, conversation.id) if conversation else []
+        if conversation is None:
+            conversation = conversations.create(db, user.id, conversations.make_title(text))
+        conversations.add_message(db, conversation.id, "user", text)
+        conv_id = conversation.id
+        title = conversation.title or conversations.make_title(text)
+    finally:
+        db.close()
+
+    async def events():
+        pieces: list[str] = []
+        try:
+            async for piece in stream_reply(text, history):
+                pieces.append(piece)
+                yield "data: " + json.dumps({"delta": piece}, ensure_ascii=False) + "\n\n"
+        except Exception as exc:
+            log.error("chat stream failed: %s", exc)
+            yield "data: " + json.dumps(
+                {"error": "الموديل مشغول دلوقتي. جرّب تاني."}, ensure_ascii=False
+            ) + "\n\n"
+        reply = "".join(pieces).strip()
+        if reply:
+            store = OrmSession(get_engine())
+            try:
+                conversations.add_message(store, conv_id, "assistant", reply, provider="gemini")
+            except Exception:
+                log.exception("could not store the streamed reply")
+            finally:
+                store.close()
+        yield "data: " + json.dumps(
+            {"done": True, "conversation_id": conv_id, "title": title}, ensure_ascii=False
+        ) + "\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _clean_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:

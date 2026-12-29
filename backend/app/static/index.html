@@ -708,13 +708,37 @@ async function ask(text, opts){
        conversation's own messages, so the browser no longer sends a context. */
     const body = { message: text, conversation_id: convId };
     if (!convId) body.history = prior;
-    const { ok, status, data } = await postJSON('/api/chat', body, 45000);
-    clearTimeout(slow);
     hideTyping();
-    if (!ok) throw { status, detail: data && data.detail };
-    const reply = ((data && data.reply) || '').trim();
+
+    /* The reply is written into the bubble as it arrives; if the stream cannot
+       start at all, the ordinary request below still answers. */
+    let streamed = '';
+    let live = null;
+    try {
+      const { row, bubble } = makeRow('bot');
+      chat.appendChild(row); scrollDown(true);
+      live = { row, bubble };
+      const final = await streamChat(text, body, piece => {
+        streamed += piece;
+        bubble.textContent = streamed;
+        scrollDown();
+      });
+      if (final && final.conversation_id) convId = final.conversation_id;
+    } catch(streamError){
+      if (live){ live.row.remove(); live = null; }
+      if (streamError && streamError.detail) throw { status: 502, detail: streamError.detail };
+    }
+    clearTimeout(slow);
+
+    let reply = streamed.trim();
+    if (!reply){
+      const { ok, status, data } = await postJSON('/api/chat', body, 45000);
+      if (!ok) throw { status, detail: data && data.detail };
+      reply = ((data && data.reply) || '').trim();
+      if (data && data.conversation_id) convId = data.conversation_id;
+    }
     if (!reply) throw { status: 502, detail: null };
-    if (data.conversation_id) convId = data.conversation_id;
+    if (live) live.row.remove();
     addBubble(fmt(reply), 'bot', { html:true, raw: reply });
     history.push({ role:'assistant', content: reply });
     loadConversations();
@@ -1624,6 +1648,40 @@ adminBtn.addEventListener('click', () => {
 });
 adminClose.addEventListener('click', () => { adminEl.hidden = true; });
 
+
+
+/* ---------- streaming: the reply appears while it is being written ---------- */
+async function streamChat(text, body, onDelta){
+  const res = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: Object.assign({'Content-Type': 'application/json'},
+                           token ? {'Authorization': 'Bearer ' + token} : {}),
+    body: JSON.stringify(body)
+  });
+  if (!res.ok || !res.body || !res.body.getReader) throw new Error('no stream');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let final = {};
+  while (true){
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true});
+    let cut;
+    while ((cut = buffer.indexOf('\n\n')) >= 0){
+      const chunk = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      const line = chunk.split('\n').find(l => l.startsWith('data:'));
+      if (!line) continue;
+      let ev;
+      try { ev = JSON.parse(line.slice(5).trim()); } catch(e){ continue; }
+      if (ev.delta) onDelta(ev.delta);
+      else if (ev.error) throw { detail: ev.error };
+      else if (ev.done) final = ev;
+    }
+  }
+  return final;
+}
 
 /* ---------- وضع المستر: ورقة PDF بهوية MH ---------- */
 const sheetBtn = document.getElementById('btnSheet');

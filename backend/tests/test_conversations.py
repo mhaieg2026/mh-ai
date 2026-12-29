@@ -152,3 +152,36 @@ def test_a_task_is_recorded_in_its_thread():
     task_messages = [m for m in stored["messages"] if m["role"] == "task"]
     assert len(task_messages) == 1
     assert task_messages[0]["meta"]["task_id"] == r.json()["task_id"]
+
+
+def test_the_stream_writes_the_reply_and_stores_it(monkeypatch):
+    """Pieces arrive as events, and the finished reply is saved in the thread."""
+    from app import main as main_module
+
+    async def fake_stream(text, history=None, extra=None, system=None):
+        for piece in ["أهلاً ", "يا محمد، ", "الخطة جاهزة."]:
+            yield piece
+
+    monkeypatch.setattr(main_module, "stream_reply", fake_stream)
+    headers = bearer("stream")
+    with client.stream(
+        "POST", "/api/chat/stream", json={"message": "اكتبلي خطة"}, headers=headers
+    ) as res:
+        assert res.status_code == 200
+        assert res.headers["content-type"].startswith("text/event-stream")
+        body = "".join(res.iter_text())
+    assert "أهلاً" in body
+    assert "conversation_id" in body
+
+    import json as _json
+
+    conv_id = None
+    for line in body.split("\n\n"):
+        if line.startswith("data:"):
+            event = _json.loads(line[5:].strip())
+            if event.get("conversation_id"):
+                conv_id = event["conversation_id"]
+    stored = client.get(f"/api/conversations/{conv_id}", headers=headers).json()
+    texts = [m["content"] for m in stored["messages"]]
+    assert "اكتبلي خطة" in texts
+    assert any("الخطة جاهزة" in t for t in texts)
