@@ -6,7 +6,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
@@ -26,7 +26,8 @@ from .db import get_engine, get_session, init_db
 from sqlalchemy.orm import Session as OrmSession
 from .config import settings
 from . import conversations, personas
-from . import media
+from . import charts, media
+from .artifacts import public as artifact_public, save as save_artifact
 from .artifacts import router as artifacts_router
 from . import worker as task_worker
 from .files import router as files_router
@@ -609,6 +610,69 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/chart")
+async def chart_turn(
+    file: UploadFile | None = File(None),
+    text: str | None = Form(None),
+    title: str | None = Form(None),
+    conversation_id: str | None = Form(None),
+    user=Depends(require_quota("file")),
+    db: OrmSession = Depends(get_session),
+):
+    """A CSV/Excel upload (or numbers in the request) -> the analysis and a chart.
+
+    The drawing happens on this machine with matplotlib, so no provider is
+    called and nothing is paid. The upload is read and dropped: only the
+    picture is kept, as an artifact the app draws like any other.
+    """
+    data = await file.read() if file is not None else None
+    data = data or None
+    if data is None and not (text or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="ارفع ملف CSV أو Excel، أو ابعت الأرقام في الطلب.",
+        )
+    if data is not None and len(data) > charts.MAX_BYTES:
+        raise HTTPException(status_code=413, detail="الملف كبير أوي. خليه أقل من 6 ميجا.")
+    if conversation_id:
+        conversations.owned(db, conversation_id, user.id)
+    try:
+        table, analysis, png = await asyncio.to_thread(
+            charts.build,
+            text=text or "",
+            data=data,
+            filename=(file.filename if file is not None else "") or "",
+            title=(title or "").strip(),
+        )
+    except charts.ChartError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    width, height = charts.png_size(png)
+    name = table.title or "تحليل الأرقام"
+    row = save_artifact(
+        db,
+        user_id=user.id,
+        conversation_id=conversation_id or None,
+        kind="image",
+        mime="image/png",
+        data=png,
+        provider="matplotlib",
+        meta={
+            "prompt": f"رسم بياني — {name}",
+            "title": name,
+            "chart": analysis["chart"],
+            "points": analysis["count"],
+            "width": width,
+            "height": height,
+        },
+    )
+    return {
+        "reply": charts.summary(table, analysis),
+        "artifact": artifact_public(row),
+        "analysis": analysis,
+    }
 
 
 def _clean_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:

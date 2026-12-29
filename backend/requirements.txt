@@ -14,6 +14,9 @@ alembic>=1.13,<2.0
 reportlab
 arabic-reshaper
 python-bidi
+# Charts: a CSV/Excel or numbers in the chat -> a PNG drawn on this machine.
+# Imported lazily (app/charts.py), so a chat that never draws does not pay for it.
+matplotlib>=3.8,<4.0
 # Browser notifications (Web Push). Pure Python plus `cryptography`; the app
 # imports it lazily, so a missing install only turns notifications off.
 pywebpush>=2.0,<3.0
