@@ -286,6 +286,19 @@ class NowParams(_Params):
     pass
 
 
+class FindPlaceParams(_Params):
+    query: str = Field(min_length=2, max_length=200)
+    near: str | None = Field(default=None, max_length=200)
+    limit: int = Field(default=5, ge=1, le=8)
+
+
+class CompareNearbyParams(_Params):
+    place: str = Field(min_length=2, max_length=200)
+    kind: str | None = Field(default=None, max_length=60)
+    radius_m: int = Field(default=1200, ge=100, le=5000)
+    limit: int = Field(default=6, ge=1, le=12)
+
+
 class SendMessageParams(_Params):
     channel: Literal["whatsapp", "email"]
     to: str = Field(min_length=1)
@@ -339,6 +352,27 @@ def verify_send_message(result: ToolResult) -> bool:
     return False
 
 
+def verify_find_place(result: ToolResult) -> bool:
+    # A place with a map link is the answer. «مفيش مكان بالاسم ده» is also an
+    # answer: the search ran and nothing matched, and repeating it spends the
+    # quota for the same empty page.
+    places = result.data.get("places")
+    if not isinstance(places, list):
+        return False
+    if not places:
+        return "count" in result.data
+    return any(
+        isinstance(place, dict) and place.get("map_url") and place.get("lat") is not None
+        for place in places
+    )
+
+
+def verify_compare_nearby(result: ToolResult) -> bool:
+    # Same rule: an anchor and a table (even one saying nothing is nearby) mean
+    # the comparison ran. A missing anchor is a real failure.
+    return bool(result.data.get("anchor")) and bool(result.data.get("table"))
+
+
 # ------------------------------------------------------------------- adapters
 def _lazy(module: str, func: str) -> Callable[[dict], ToolResult]:
     """Build an adapter that imports the real module only when the tool runs."""
@@ -353,6 +387,40 @@ def _lazy(module: str, func: str) -> Callable[[dict], ToolResult]:
         # registry run it inside its worker thread. Calling asyncio.run here
         # would break the moment an adapter is invoked from a running loop.
         return target(**args)
+
+    return adapter
+
+
+def _places_adapter(func_name: str) -> Callable[[dict], ToolResult]:
+    """The maps tools talk to OpenStreetMap, so their Arabic errors are kept.
+
+    A bad query (nothing to search for) is fatal; a service that did not answer
+    is retryable. Either way the message is the one app.places wrote, not a
+    generic «خطأ غير متوقع».
+    """
+
+    def adapter(args: dict) -> ToolResult:
+        try:
+            mod = importlib.import_module("app.places")
+            target = getattr(mod, func_name)
+        except Exception:  # noqa: BLE001 - missing module is a config error, not a crash
+            return fatal("أداة الأماكن مش متظبطة على السيرفر دلوقتي")
+        try:
+            value = target(**args)
+            if inspect.isawaitable(value):
+                value = asyncio.run(value)   # safe: this runs in a worker thread
+        except getattr(mod, "PlaceInputError", ValueError) as exc:
+            return fatal(str(exc) or "الطلب ناقص.", provider="openstreetmap")
+        except ValueError as exc:            # PlacesError
+            return retryable(
+                str(exc) or "خدمة الخرايط مش راضية ترد دلوقتي. جرّب تاني بعد شوية.",
+                provider="openstreetmap",
+            )
+        except Exception:  # noqa: BLE001 - the registry never propagates
+            return retryable(
+                "خدمة الخرايط مش راضية ترد دلوقتي. جرّب تاني بعد شوية.", provider="openstreetmap"
+            )
+        return _coerce(value)
 
     return adapter
 
@@ -483,6 +551,12 @@ def register_default_tools(
          "video", False, verify_make_video, _lazy("app.video", "produce_video")),
         ("now", "هات الوقت والتاريخ دلوقتي في القاهرة", NowParams, False, 2,
          None, True, verify_now, _now_adapter),
+        ("find_place", "دوّر على مكان على الخريطة: عنوانه وإحداثياته ولينك خريطة يفتح في التطبيق",
+         FindPlaceParams, False, 30, "search", True, verify_find_place,
+         _places_adapter("search_place")),
+        ("compare_nearby", "هات الأماكن اللي حوالين مكان (صيدلية، مطعم، بنك...) وقارنهم بالمسافة والعنوان",
+         CompareNearbyParams, False, 60, "search", True, verify_compare_nearby,
+         _places_adapter("nearby_places")),
         ("send_message", "ابعت رسالة واتساب أو إيميل (محتاجة موافقة)", SendMessageParams, True, 30,
          "send", False, verify_send_message, _send_adapter),
     ]
