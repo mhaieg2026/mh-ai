@@ -142,6 +142,15 @@ _DECK_NOUNS = {
 _DECK_HINT = {"عرض"}
 # "عرض سعر" is a quotation, not a slide deck.
 _DECK_STOP = {"سعر", "اسعار"}
+# Words that describe the shape of the file, never its subject. "اعمل مستند
+# Word فيه ٣ عناصر" has no subject at all, and the leftovers are not a title.
+_SHAPE = {
+    "فيه", "فيها", "فيهم", "منهم", "عليه", "عليها", "منه", "منها",
+    "عناصر", "عنصر", "نقطه", "نقاط", "سطور", "سطر", "فقرات", "فقره",
+    "اقسام", "قسم", "حاجات", "حاجه", "اسئله", "سؤال", "كلمه", "كلمات",
+    "جداول", "جدول", "صفحات", "صفحه", "كام", "عدد", "بس", "كده",
+    "مقدمه", "خاتمه", "ملخص",
+}
 # An instruction that is not "make me one": it points at a file that exists.
 _NOT_MAKE = {"افتح", "فتح", "اقرا", "اقرالي", "ابعت", "بعت", "بعتلي", "حمل", "نزل", "حمّل"}
 _QUESTION = {"ازاي", "ازاى", "ليه", "لماذا", "هل", "ايه", "بتعمل", "بتعملوا", "بتعملي"}
@@ -187,16 +196,32 @@ def _bare(word: str) -> str:
     return word[2:] if word.startswith("ال") and len(word) > 3 else word
 
 
+def _is_shape(word: str) -> bool:
+    """A count or a word about the layout: "٣", "عناصر", "فيه", "و٣"."""
+    bare = _bare(normalise(word))
+    if bare.startswith("و") and len(bare) > 1:
+        bare = bare[1:]
+    return bare in _SHAPE or bool(re.fullmatch(r"\d+", bare))
+
+
 def _clean_topic(text: str) -> str:
     """What the document is about, once the request itself is taken out."""
     # "٣ صفحات" is an instruction about the file, not part of its subject, and
     # taking it out first lets the leading "عن" be stripped with the rest.
     words = _PAGE_HINT.sub(" ", text or "").split()
     out = list(words)
-    while out and (normalise(out[0]) in _LEAD or re.fullmatch(r"\d+", normalise(out[0]))):
+    while out and (normalise(out[0]) in _LEAD or _is_shape(out[0])):
         out.pop(0)
+    # "عن الحرب العالمية فيه ٣ عناصر": the subject is the war, the tail is shape.
+    while out and _is_shape(out[-1]):
+        out.pop()
     text = " ".join(out).strip(" .,،:؛-—؟?")
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    # Nothing but shape words left is no subject: better to ask than to title a
+    # document "فيه 3 عناصر".
+    if not text or all(_is_shape(word) for word in text.split()):
+        return ""
+    return text
 
 
 def _split(raw: str) -> tuple[str, str]:
