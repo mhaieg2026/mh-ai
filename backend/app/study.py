@@ -251,9 +251,9 @@ class Sheet:
         c.rect(self.margin / 2, self.margin / 2, w - self.margin, h - self.margin, fill=0, stroke=1)
         c.setFillColor(GOLD)
         c.setFont(FONT_BOLD, 10)
-        c.drawRightString(w - self.margin, h - self.margin - 6, shape("وضع المستر"))
+        c.drawRightString(w - self.margin, h - self.margin - 22, shape("وضع المستر"))
         c.setFont("Helvetica-Bold", 10)
-        c.drawString(self.margin, h - self.margin - 6, "MH AI")
+        c.drawString(self.margin, h - self.margin - 22, "MH AI")
         c.setFillColor(GREY)
         c.setFont(FONT_REGULAR, 9)
         self.page += 1
@@ -262,7 +262,7 @@ class Sheet:
     def _new_page(self) -> None:
         self.c.showPage()
         self._frame()
-        self.y = self.height - self.margin - 34
+        self.y = self.height - self.margin - 64
 
     def _line(self, text: str, font: str, size: float, color, *, gap: float = 8, indent: float = 0) -> None:
         for line in _wrap(shape(text), font, size, self.width - 2 * self.margin - indent):
@@ -290,7 +290,7 @@ class Sheet:
         # The cover already ended its page: frame this one instead of adding a
         # blank page between them.
         self._frame()
-        self.y = self.height - self.margin - 34
+        self.y = self.height - self.margin - 64
         self.c.setFillColor(INK)
         self.c.setFont(FONT_BOLD, 22)
         self.c.drawRightString(self.width - self.margin, self.y, shape(self.sheet["title"]))
