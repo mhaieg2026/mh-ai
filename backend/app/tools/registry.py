@@ -252,6 +252,16 @@ class OpenPageParams(_Params):
     max_chars: int = Field(default=6000, ge=400, le=6000)
 
 
+class ComparePagesParams(_Params):
+    urls: list[str] = Field(min_length=2, max_length=5)
+    focus: str | None = Field(default=None, max_length=80)
+
+
+class FillFormParams(_Params):
+    url: str = Field(min_length=3)
+    values: dict[str, str] = Field(default_factory=dict)
+
+
 class ReadFileParams(_Params):
     file_id: str
     mode: Literal["text", "summary", "translate"] = "text"
@@ -293,6 +303,15 @@ def verify_search_web(result: ToolResult) -> bool:
 def verify_open_page(result: ToolResult) -> bool:
     text = str(result.data.get("text") or "")
     return len(text) >= 120 and bool(result.data.get("url"))
+
+
+def verify_compare_pages(result: ToolResult) -> bool:
+    return int(result.data.get("count") or 0) >= 2 and bool(result.data.get("table"))
+
+
+def verify_fill_form(result: ToolResult) -> bool:
+    # A page with no form is a real answer, and a preview is never a submit.
+    return bool(result.data.get("preview")) and result.data.get("will_submit") is False
 
 
 def verify_read_file(result: ToolResult) -> bool:
@@ -448,6 +467,12 @@ def register_default_tools(
         ("open_page", "افتح لينك على النت واقرا الصفحة نفسها: نصها وأسعارها ولينكاتها",
          OpenPageParams, False, 40, "search", True, verify_open_page,
          _lazy("app.webact", "open_page")),
+        ("compare_pages", "افتح أكتر من لينك وقارنهم: العنوان والأسعار وأهم سطر في كل صفحة",
+         ComparePagesParams, False, 60, "search", True, verify_compare_pages,
+         _lazy("app.webfill", "compare_pages")),
+        ("fill_form", "اقرا فورم الصفحة واملأه في معاينة (مفيش إرسال): اعرض اللي هيتكتب على محمد",
+         FillFormParams, False, 45, "search", True, verify_fill_form,
+         _lazy("app.webfill", "fill_form")),
         ("read_file", "اقرا ملف المستخدم أو لخصه أو ترجمه", ReadFileParams, False, 90,
          "file", True, verify_read_file, _read_file_adapter(file_resolver)),
         ("make_image", "اعمل صورة من وصف", MakeImageParams, False, 60,
