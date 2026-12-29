@@ -96,6 +96,8 @@ class Conversation(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[str | None] = mapped_column(Text)
+    # شخصية الرد في المحادثة دي (id من app/personas.py). NULL = الافتراضية.
+    persona: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(EpochMs)
     updated_at: Mapped[int] = mapped_column(EpochMs)
     archived_at: Mapped[int | None] = mapped_column(EpochMs)

@@ -166,6 +166,8 @@ _NEW_COLUMNS = (
     ("users", "password_hash", "TEXT"),
     ("users", "role", "TEXT DEFAULT 'user'"),
     ("users", "last_login_at", "BIGINT"),
+    # شخصية الرد لكل محادثة (app/personas.py). NULL = الشخصية الافتراضية.
+    ("conversations", "persona", "TEXT"),
 )
 
 

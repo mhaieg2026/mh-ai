@@ -219,3 +219,26 @@ curl -s -X POST http://127.0.0.1:8000/api/video \
   -H 'Content-Type: application/json' \
   -d '{"topic": "ليه الهرم الأكبر لسه واقف"}'
 ```
+
+## 8) الشخصيات (v0.6): نفس المساعد، نبرة على مزاجك
+
+كل محادثة بتحمل شخصية، والرد بيتكتب بأسلوبها: **عادي** (الافتراضي)، **صاحب**،
+**مستشار**، **مدير أعمال**، **مدرّب**. الشخصية بتغيّر النبرة واللهجة وشكل الرد —
+مش الحقائق ولا الأمانة ولا اللغة (كلهن مصري).
+
+- التعريف كله في `backend/app/personas.py`: زوّد عنصر واحد في `PERSONAS` وخلاص،
+  والواجهة بتقرا القايمة من `GET /api/personas` (من غير بلوكات البرومبت).
+- الاختيار بيتحفظ على المحادثة (`conversations.persona`)، وبيتبدّل في أي وقت من
+  نفس المحادثة من غير ما تتقفل: `PATCH /api/conversations/{id} {"persona": "coach"}`.
+- `/api/chat` و`/api/chat/stream` و`/api/voice` بياخدوا `persona` اختياري. البرومبت
+  اللي بيوصل للموديل هو `personas.system_prompt(id)`: بلوك الشخصية الأول، وقواعد
+  المصري والصدق بعديه.
+- في الواجهة: زرار «الشخصية: …» فوق خانة الكتابة، وبيظهر كمان على أفاتار الردود.
+- عايز تشوف الفرق بموديل حقيقي؟ `python3 scripts/persona_check.py "سؤالك"`.
+
+```bash
+curl -s https://mh-ai-dd2a.onrender.com/api/personas
+curl -s -X POST https://mh-ai-dd2a.onrender.com/api/chat \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
+  -d '{"message":"أبدأ مشروع صغير إزاي؟","persona":"manager"}'
+```

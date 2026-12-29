@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   id            TEXT NOT NULL PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title         TEXT,
+  persona       TEXT,                           -- شخصية الرد (app/personas.py)، NULL = الافتراضية
   created_at    BIGINT NOT NULL,
   updated_at    BIGINT NOT NULL,
   archived_at   BIGINT

@@ -25,12 +25,13 @@ from .auth import router as auth_router
 from .db import get_engine, get_session, init_db
 from sqlalchemy.orm import Session as OrmSession
 from .config import settings
-from . import conversations
+from . import conversations, personas
 from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
 from .tasks_api import router as tasks_router
 from .conversations import router as conversations_router
+from .personas import router as personas_router
 from .accounts import router as accounts_router
 from .study import router as study_router
 from .schedules import router as schedules_router
@@ -109,6 +110,8 @@ app.include_router(auth_router)
 # Tasks: start a task, watch it, answer its approvals.
 app.include_router(tasks_router)
 app.include_router(conversations_router)
+# الشخصيات: القايمة اللي المستخدم بيختار منها نبرة الرد.
+app.include_router(personas_router)
 app.include_router(accounts_router)
 app.include_router(study_router)
 app.include_router(schedules_router)
@@ -244,6 +247,7 @@ class ChatIn(BaseModel):
     message: str
     history: list[dict[str, str]] | None = None
     conversation_id: str | None = None
+    persona: str | None = None
 
 
 @app.post("/api/chat")
@@ -273,11 +277,16 @@ async def chat(
         # A thread with no messages yet (or an older client): the browser may
         # still hand over its own tail for this one turn.
         history = _clean_history(payload.history)
+    chosen = conversations.choose_persona(db, conversation, payload.persona)
     if conversation is None:
-        conversation = conversations.create(db, user.id, conversations.make_title(text))
+        conversation = conversations.create(
+            db, user.id, conversations.make_title(text), chosen
+        )
     conversations.add_message(db, conversation.id, "user", text)
     try:
-        reply, provider = await generate_reply(text, history)
+        reply, provider = await generate_reply(
+            text, history, system=personas.system_prompt(chosen)
+        )
     except AIError as exc:
         log.error("AI reply failed: %s", exc)
         raise HTTPException(status_code=502, detail="AI provider unavailable") from exc
@@ -286,6 +295,7 @@ async def chat(
         "provider": provider,
         "reply": reply,
         "conversation_id": conversation.id,
+        "persona": conversations.persona_of(conversation),
         "title": conversation.title or conversations.make_title(text),
     }
 
@@ -293,6 +303,7 @@ async def chat(
 class ChatStreamIn(BaseModel):
     message: str
     conversation_id: str | None = None
+    persona: str | None = None
     # The browser sends its own tail so the model can start before the database
     # has answered anything. The server still owns the stored thread: this only
     # decides what the model reads.
@@ -327,7 +338,11 @@ def _authenticate(token: str) -> str:
 
 
 def _begin_turn(
-    user_id: str, text: str, conversation_id: str | None, need_history: bool = True
+    user_id: str,
+    text: str,
+    conversation_id: str | None,
+    need_history: bool = True,
+    persona: str | None = None,
 ) -> dict:
     """Quota, the conversation, and the user's message. Runs beside the model.
 
@@ -353,13 +368,17 @@ def _begin_turn(
             if conversation is not None and need_history
             else []
         )
+        chosen = conversations.choose_persona(db, conversation, persona)
         if conversation is None:
-            conversation = conversations.create(db, user_id, conversations.make_title(text))
+            conversation = conversations.create(
+                db, user_id, conversations.make_title(text), chosen
+            )
         conversations.add_message(db, conversation.id, "user", text)
         return {
             "conversation_id": conversation.id,
             "title": conversation.title or conversations.make_title(text),
             "history": history,
+            "persona": conversations.persona_of(conversation),
         }
     finally:
         db.close()
@@ -408,6 +427,9 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
         # The first byte leaves now: the browser paints its typing row on it, and
         # no proxy can sit on a response that has already started.
         yield ": open\n\n"
+        # The persona decides the voice before the model starts: the first token
+        # should not wait for the bookkeeping to say which one it is.
+        persona_id = personas.get(payload.persona).id
         try:
             user_id = await asyncio.to_thread(_authenticate, token)
         except _TurnRefused as exc:
@@ -425,6 +447,7 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
                 text,
                 payload.conversation_id,
                 not browser_history,
+                payload.persona,
             )
         )
         turn: dict | None = None
@@ -434,10 +457,15 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
                 # A new thread has no history to wait for, and a thread the
                 # browser already has in memory does not need the server's copy:
                 # either way the model starts now, beside the bookkeeping.
-                source = stream_reply(text, browser_history)
+                source = stream_reply(
+                    text, browser_history, system=personas.system_prompt(persona_id)
+                )
             else:
                 turn = await turn_task
-                source = stream_reply(text, turn["history"])
+                persona_id = turn.get("persona") or persona_id
+                source = stream_reply(
+                    text, turn["history"], system=personas.system_prompt(persona_id)
+                )
             async for piece in source:
                 if turn is None and turn_task.done():
                     if turn_task.exception() is not None:
@@ -467,7 +495,12 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
         if reply:
             await asyncio.to_thread(_store_reply, turn["conversation_id"], reply)
         yield _sse(
-            {"done": True, "conversation_id": turn["conversation_id"], "title": turn["title"]}
+            {
+                "done": True,
+                "conversation_id": turn["conversation_id"],
+                "title": turn["title"],
+                "persona": turn.get("persona") or persona_id,
+            }
         )
 
     return StreamingResponse(
@@ -486,6 +519,7 @@ def _clean_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]
 
 
 class VoiceIn(BaseModel):
+    persona: str | None = None
     audio_b64: str
     mime: str = "audio/wav"
     history: list[dict[str, str]] | None = None
@@ -518,7 +552,11 @@ async def voice_turn(payload: VoiceIn, _user=Depends(require_quota("chat"))):
         raise HTTPException(status_code=422, detail="معلش، مش سامعك كويس. جرّب تسجّل تاني بصوت أوضح.")
 
     try:
-        reply, provider = await generate_reply(transcript, _clean_history(payload.history))
+        reply, provider = await generate_reply(
+            transcript,
+            _clean_history(payload.history),
+            system=personas.system_prompt(payload.persona),
+        )
     except AIError as exc:
         log.error("AI reply failed (voice): %s", exc)
         raise HTTPException(status_code=502, detail="AI provider unavailable") from exc
@@ -537,6 +575,7 @@ async def voice_turn(payload: VoiceIn, _user=Depends(require_quota("chat"))):
         "transcript": transcript,
         "reply": reply,
         "provider": provider,
+        "persona": personas.get(payload.persona).id,
         "audio_b64": audio_out,
         "audio_mime": audio_mime if audio_out else None,
         "voice": voice_name,

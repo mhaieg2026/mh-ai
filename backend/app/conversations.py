@@ -4,6 +4,10 @@ History used to live in the browser only, so a reload lost it and nothing kept
 one topic out of another. Every message belongs to a conversation now, and the
 model is handed only that conversation's own messages: a new thread starts with
 no memory of the old one, by design.
+
+A thread also carries its persona (`app/personas.py`): the style the assistant
+answers in. It is stored on the conversation, so it survives a reload, and it can
+be switched at any point without losing the thread.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session as OrmSession
 
+from . import personas
 from .auth import get_current_user
 from .db import get_session, new_id, utc_ms
 from .models import Conversation, Message, User
@@ -41,14 +46,46 @@ def owned(db: OrmSession, conversation_id: str, user_id: str) -> Conversation:
     return row
 
 
-def create(db: OrmSession, user_id: str, title: str | None = None) -> Conversation:
+def create(
+    db: OrmSession, user_id: str, title: str | None = None, persona: str | None = None
+) -> Conversation:
     stamp = utc_ms()
     row = Conversation(
-        id=new_id("cnv"), user_id=user_id, title=title, created_at=stamp, updated_at=stamp
+        id=new_id("cnv"),
+        user_id=user_id,
+        title=title,
+        persona=personas.resolve(persona),
+        created_at=stamp,
+        updated_at=stamp,
     )
     db.add(row)
     db.commit()
     return row
+
+
+def persona_of(row: Conversation | None) -> str:
+    """شخصية المحادثة، والافتراضية لو لسه متحددتش."""
+    return personas.get(row.persona if row is not None else None).id
+
+
+def choose_persona(
+    db: OrmSession, row: Conversation | None, wanted: str | None
+) -> str:
+    """شخصية الدور ده، ومتسجلة على المحادثة.
+
+    `wanted` = اللي العميل بعته. لو مش من شخصياتنا: 400. لو المحادثة مفتوحة
+    والاختيار اتغيّر، بيتحفظ قبل ما النموذج يتنادى — فالتبديل في نص المحادثة
+    بيشتغل من أي عميل، ومش محتاج يبدأ محادثة جديدة.
+    """
+    if wanted is None:
+        return persona_of(row)
+    chosen = personas.resolve(wanted)
+    if chosen is None:
+        raise HTTPException(status_code=400, detail=personas.UNKNOWN_PERSONA)
+    if row is not None and row.persona != chosen:
+        row.persona = chosen
+        db.commit()
+    return chosen
 
 
 def add_message(
@@ -102,15 +139,18 @@ def context(
 
 class ConversationIn(BaseModel):
     title: str | None = None
+    persona: str | None = None
 
 
 class PatchIn(BaseModel):
     title: str | None = None
     archived: bool | None = None
+    persona: str | None = None
 
 
 class ImportIn(BaseModel):
     messages: list[dict]
+    persona: str | None = None
 
 
 @router.get("/conversations")
@@ -129,6 +169,7 @@ def list_conversations(
             {
                 "id": row.id,
                 "title": row.title or "محادثة جديدة",
+                "persona": persona_of(row),
                 "created_at": row.created_at,
                 "updated_at": row.updated_at,
                 "archived": row.archived_at is not None,
@@ -145,8 +186,12 @@ def new_conversation(
     db: OrmSession = Depends(get_session),
 ):
     title = (payload.title or "").strip() if payload else ""
-    row = create(db, user.id, title or None)
-    return {"id": row.id, "title": row.title or "محادثة جديدة"}
+    wanted = payload.persona if payload else None
+    chosen = personas.resolve(wanted)
+    if chosen is None:
+        raise HTTPException(status_code=400, detail=personas.UNKNOWN_PERSONA)
+    row = create(db, user.id, title or None, chosen)
+    return {"id": row.id, "title": row.title or "محادثة جديدة", "persona": persona_of(row)}
 
 
 @router.get("/conversations/{conversation_id}")
@@ -165,6 +210,7 @@ def read_conversation(
     return {
         "id": row.id,
         "title": row.title or "محادثة جديدة",
+        "persona": persona_of(row),
         "archived": row.archived_at is not None,
         "messages": [
             {
@@ -185,9 +231,14 @@ def patch_conversation(
     user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_session),
 ):
-    """Rename, archive, or bring an archived conversation back."""
+    """Rename, switch persona, archive, or bring an archived conversation back."""
     row = owned(db, conversation_id, user.id)
     values: dict = {"updated_at": utc_ms()}
+    if payload.persona is not None:
+        chosen = personas.resolve(payload.persona)
+        if chosen is None:
+            raise HTTPException(status_code=400, detail=personas.UNKNOWN_PERSONA)
+        values["persona"] = chosen
     if payload.title is not None:
         title = " ".join(payload.title.split())
         if not title:
@@ -201,6 +252,7 @@ def patch_conversation(
     return {
         "id": fresh.id,
         "title": fresh.title or "محادثة جديدة",
+        "persona": persona_of(fresh),
         "archived": fresh.archived_at is not None,
     }
 
@@ -224,7 +276,7 @@ def import_conversation(
     if not cleaned:
         raise HTTPException(status_code=400, detail="مفيش رسايل تنقل.")
     first_user = next((m["content"] for m in cleaned if m["role"] == "user"), "")
-    row = create(db, user.id, make_title(first_user))
+    row = create(db, user.id, make_title(first_user), personas.resolve(payload.persona))
     for message in cleaned:
         add_message(db, row.id, message["role"], message["content"])
     return {"id": row.id, "title": row.title, "messages": len(cleaned)}
