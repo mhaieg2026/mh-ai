@@ -152,3 +152,42 @@ def test_loop_prompt_does_not_name_the_user():
 
     assert "محمد" not in DEFAULT_SYSTEM
     assert "صاحب الحساب" in DEFAULT_SYSTEM
+
+
+def test_a_decided_approval_answers_in_arabic(monkeypatch):
+    """A second decision is a 409 whose words are Arabic, never a state name."""
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app import approvals
+    from app.agent import AgentLoop
+    from app.db import get_engine
+    from app.tasks_api import _loop  # noqa: F401  (same registry the routes use)
+    from app.models import User
+
+    headers = bearer("approval-words")
+    db = OrmSession(get_engine(), expire_on_commit=False)
+    try:
+        user = db.query(User).filter(User.email.is_(None)).order_by(User.created_at.desc()).first()
+        loop = tasks_api._loop(user.id)
+        task = loop.create_task(db, user_id=user.id, goal="موافقة للاختبار")
+        row = approvals.create(
+            db,
+            user_id=user.id,
+            task_id=task.id,
+            step_id=None,
+            action="danger",
+            summary="إجراء للاختبار",
+            payload={},
+        )
+        db.commit()
+        approval_id = row.id
+    finally:
+        db.close()
+
+    first = client.post(f"/api/approvals/{approval_id}", json={"decision": "reject"}, headers=headers)
+    assert first.status_code == 200, first.text
+    second = client.post(f"/api/approvals/{approval_id}", json={"decision": "reject"}, headers=headers)
+    assert second.status_code == 409
+    detail = second.json()["detail"]
+    assert "not_pending" not in detail
+    assert "اتقررت" in detail or "انتهت" in detail or "موجودة" in detail
