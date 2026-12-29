@@ -111,6 +111,25 @@ def test_a_page_count_is_not_part_of_the_topic():
     assert req.topic == "الطاقة الشمسية"
 
 
+def test_words_about_the_layout_are_not_a_subject():
+    # Live report: this used to come back titled "فيه 3 عناصر".
+    req = documents.detect("اعمل مستند Word فيه ٣ عناصر")
+    assert req is not None and req.kind == "docx"
+    assert req.topic == ""
+    for text in (
+        "اعمل مستند وورد فيه مقدمة و٣ عناصر",
+        "اعمل مستند وورد فيه جداول",
+        "اعمل عرض بوربوينت فيه ٥ سلايدات",
+    ):
+        assert documents.detect(text).topic == "", text
+
+
+def test_layout_words_at_the_end_leave_the_subject_alone():
+    req = documents.detect("اعمل مستند وورد عن الحرب العالمية فيه ٣ عناصر")
+    assert req is not None
+    assert req.topic == "الحرب العالمية"
+
+
 # ------------------------------------------------------------------- blocks ---
 def test_text_becomes_headings_lists_tables_and_prose():
     blocks = documents.blocks_from_text(SAMPLE)
@@ -352,6 +371,21 @@ def test_a_failed_draft_answers_in_words(monkeypatch):
 def test_an_empty_request_asks_what_it_is_about():
     token = bearer("empty")
     r = client.post("/api/chat", json={"message": "اعمل مستند وورد"}, headers=token)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["artifact"] is None
+    assert "عن إيه" in body["reply"]
+
+
+def test_a_request_with_no_subject_is_a_question_not_a_bad_title(monkeypatch):
+    async def fake_generate_reply(*args, **kwargs):
+        raise AssertionError("a request with no subject must ask, not draft")
+
+    monkeypatch.setattr(documents, "generate_reply", fake_generate_reply)
+    token = bearer("shape")
+    r = client.post(
+        "/api/chat", json={"message": "اعمل مستند Word فيه ٣ عناصر"}, headers=token
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["artifact"] is None
