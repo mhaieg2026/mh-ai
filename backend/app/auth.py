@@ -41,6 +41,7 @@ FREE_LIMITS: dict[str, int] = {
     "video": 1,
     "search": 60,
     "file": 20,
+    "grade": 40,       # تصحيح ورقة = قراية صورة + نداء تصحيح
     "send": 10,
 }
 
@@ -55,6 +56,7 @@ GLOBAL_LIMITS: dict[str, int] = {
     "video": 2,
     "search": 400,
     "file": 60,
+    "grade": 120,
     "send": 50,
 }
 
@@ -322,6 +324,7 @@ KIND_LABELS = {
     "image": "الصور",
     "search": "البحث",
     "file": "الملفات",
+    "grade": "التصحيحات",
     "video": "الفيديوهات",
     "send": "الرسايل",
 }
