@@ -1,7 +1,7 @@
 /* MH AI service worker.
    v2: the app shell is fetched network-first, so a new UI shows up on the
    next open instead of being pinned by the cache. Offline still works. */
-const CACHE = 'mh-ai-shell-v2';
+const CACHE = 'mh-ai-shell-v3';
 const SHELL = ['/', '/static/manifest.webmanifest', '/static/icons/icon-192.png'];
 
 self.addEventListener('install', e => {
@@ -55,6 +55,39 @@ self.addEventListener('fetch', e => {
         }
         return res;
       }).catch(() => caches.match('/'));
+    })
+  );
+});
+
+
+/* ---- a finished task, while the app is closed ------------------------- */
+
+self.addEventListener('push', e => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch (err) { data = {}; }
+  const title = data.title || 'MH AI';
+  const options = {
+    body: data.body || 'المهمة خلصت.',
+    icon: '/static/icons/icon-192.png',
+    badge: '/static/icons/icon-192.png',
+    tag: data.task_id || 'mh-task',
+    data: { task_id: data.task_id || null, conversation_id: data.conversation_id || null }
+  };
+  e.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const target = e.notification.data || {};
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      for (const client of list) {
+        if ('focus' in client) {
+          client.postMessage({ kind: 'task_done', task_id: target.task_id, conversation_id: target.conversation_id });
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow('/');
     })
   );
 });

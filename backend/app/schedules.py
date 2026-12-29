@@ -172,13 +172,18 @@ def tick(
     """Start whatever is due: this user's, or everyone's with the tick key.
 
     The browser calls this while it is open; a free outside cron calls it with
-    the key so a task still runs when nobody has the app open.
+    the key so a task still runs when nobody has the app open. It also wakes the
+    task worker, which is what picks up anything still queued after a restart.
     """
+    from . import worker as task_worker
+
     key = getattr(settings, "tick_key", "") or ""
     if key and x_tick_key == key:
         started = _run_due(None)
-        return {"ran": started, "scope": "all"}
+        task_worker.wake()
+        return {"ran": started, "scope": "all", "worker": "awake"}
     if user is None:
         raise HTTPException(status_code=401, detail="الجلسة مش صالحة. سجّل الدخول تاني.")
     started = _run_due(user.id)
-    return {"ran": started, "scope": "me"}
+    task_worker.wake()
+    return {"ran": started, "scope": "me", "worker": "awake"}

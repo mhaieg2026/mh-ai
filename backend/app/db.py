@@ -168,6 +168,12 @@ _NEW_COLUMNS = (
     ("users", "last_login_at", "BIGINT"),
     # شخصية الرد لكل محادثة (app/personas.py). NULL = الشخصية الافتراضية.
     ("conversations", "persona", "TEXT"),
+    # The queue columns: a live database that predates the task queue needs them
+    # before a worker can claim anything.
+    ("tasks", "attempts", "INTEGER DEFAULT 0"),
+    ("tasks", "queued_at", "BIGINT"),
+    ("tasks", "seen_at", "BIGINT"),
+    ("tasks", "result_message_id", "TEXT"),
 )
 
 

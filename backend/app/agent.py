@@ -82,16 +82,39 @@ class ModelClient(Protocol):
     ) -> ModelReply: ...
 
 
-def reap_stale_tasks(db: Session, now: int | None = None) -> int:
-    """Fail tasks whose worker died. They are never resumed automatically."""
+def reap_stale_tasks(db: Session, now: int | None = None, *, requeue_attempts: int = 0) -> int:
+    """Deal with tasks whose worker died.
+
+    With `requeue_attempts` left at 0 a stale task fails and the user decides
+    whether to continue. With a positive number a task that still has attempts
+    left goes back into the queue instead: it resumes from the steps already
+    written down, which is what makes closing the page (or a restart) harmless.
+    Returns how many rows were touched.
+    """
     stamp = utc_ms() if now is None else now
+    stale = (
+        Task.status.in_(("planning", "running")),
+        Task.lease_expires_at.is_not(None),
+        Task.lease_expires_at < stamp,
+    )
+    touched = 0
+    if requeue_attempts > 0:
+        again = db.execute(
+            update(Task)
+            .where(*stale, Task.attempts < requeue_attempts)
+            .values(
+                status="queued",
+                queued_at=stamp,
+                lease_owner=None,
+                lease_expires_at=None,
+                updated_at=stamp,
+                version=Task.version + 1,
+            )
+        )
+        touched += int(again.rowcount or 0)
     result = db.execute(
         update(Task)
-        .where(
-            Task.status.in_(("planning", "running")),
-            Task.lease_expires_at.is_not(None),
-            Task.lease_expires_at < stamp,
-        )
+        .where(*stale)
         .values(
             status="failed",
             error="المهمة اتقطعت لأن السيرفر وقع. اضغط «كمّل» عشان نكمل من آخر خطوة.",
@@ -105,7 +128,7 @@ def reap_stale_tasks(db: Session, now: int | None = None) -> int:
     # A pending approval whose window passed can never be executed; mark it so
     # the user is not offered a button that cannot work.
     approvals.expire_due(db, now=stamp)
-    return int(result.rowcount or 0)
+    return touched + int(result.rowcount or 0)
 
 
 class AgentLoop:
@@ -151,10 +174,12 @@ class AgentLoop:
             conversation_id=conversation_id,
             goal=goal,
             title=goal[:80],
-            status="planning",
+            status="queued",
             steps_used=0,
             llm_calls_used=0,
             version=1,
+            attempts=0,
+            queued_at=stamp,
             created_at=stamp,
             updated_at=stamp,
         )

@@ -28,10 +28,12 @@ from .config import settings
 from . import conversations, personas
 from . import media
 from .artifacts import router as artifacts_router
+from . import worker as task_worker
 from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
 from .tasks_api import router as tasks_router
+from .push_api import router as push_router
 from .conversations import router as conversations_router
 from .personas import router as personas_router
 from .accounts import router as accounts_router
@@ -55,12 +57,18 @@ _db_ready = False
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Create missing tables on boot. A database problem must not take the API
-    down: /health keeps answering and says the database is not ready."""
+    down: /health keeps answering and says the database is not ready.
+
+    The task worker starts here too: from that moment a queued task runs even
+    with no page open, and a task left behind by a previous process is picked
+    up on its first pass.
+    """
     global _db_ready
     try:
         init_db()
         _db_ready = True
         log.info("database ready")
+        task_worker.start()
     except Exception:
         log.exception("database init failed; data endpoints will fail")
     if settings.app_env == "production" and not settings.whatsapp_app_secret:
@@ -68,7 +76,10 @@ async def lifespan(_app: FastAPI):
             "APP_ENV=production with no WHATSAPP_APP_SECRET: every WhatsApp "
             "webhook will be rejected with 401. Set the secret before going live."
         )
-    yield
+    try:
+        yield
+    finally:
+        task_worker.stop()
 
 
 app = FastAPI(title="MH AI API", version=APP_VERSION, lifespan=lifespan)
@@ -114,6 +125,8 @@ app.include_router(auth_router)
 
 # Tasks: start a task, watch it, answer its approvals.
 app.include_router(tasks_router)
+# Notifications: the push key, subscriptions, and a test send.
+app.include_router(push_router)
 app.include_router(conversations_router)
 # الشخصيات: القايمة اللي المستخدم بيختار منها نبرة الرد.
 app.include_router(personas_router)
@@ -158,6 +171,16 @@ def _db_status() -> dict:
         return {"engine": "unknown", "ready": False}
 
 
+def _push_available() -> bool:
+    """True only when this server can really send a browser notification."""
+    try:
+        from . import push
+
+        return push.available()
+    except Exception:
+        return False
+
+
 @app.get("/health")
 async def health():
     """حالة الخدمة وقدراتها — من غير أي مفتاح ولا سرّ، بوليان بس.
@@ -189,6 +212,10 @@ async def health():
             "whatsapp": bool(
                 settings.whatsapp_access_token and settings.whatsapp_phone_number_id
             ),
+            # A task keeps running after the page is closed: the worker thread
+            # inside this service is what does it.
+            "background_tasks": bool(settings.worker_enabled),
+            "push": _push_available(),
         },
         "database": _db_status(),
     }

@@ -161,6 +161,13 @@ Index("idx_artifact_user", Artifact.user_id, Artifact.created_at.desc())
 
 
 class Task(Base):
+    """A task is also its own queue row: `status='queued'` is the waiting line.
+
+    Nothing about a task lives in a thread, so the page can be closed, the
+    process restarted, or the host put to sleep: the next worker claims the row
+    and carries on from the steps already written down.
+    """
+
     __tablename__ = "tasks"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -170,7 +177,8 @@ class Task(Base):
     )
     goal: Mapped[str] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(Text, server_default=text("'planning'"))
+    # queued | planning | running | waiting_approval | done | failed | canceled
+    status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     result: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     steps_used: Mapped[int] = mapped_column(Integer, server_default=text("0"))
@@ -178,12 +186,20 @@ class Task(Base):
     version: Mapped[int] = mapped_column(Integer, server_default=text("1"))
     lease_owner: Mapped[str | None] = mapped_column(Text)
     lease_expires_at: Mapped[int | None] = mapped_column(EpochMs)
+    # How many times a worker picked this task up. A lease that expires puts the
+    # task back in the queue until this runs out, then it fails for good.
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    queued_at: Mapped[int | None] = mapped_column(EpochMs)
+    # When the user last looked at the finished task: drives the unread badge.
+    seen_at: Mapped[int | None] = mapped_column(EpochMs)
+    # The message in the conversation that carries the answer, written once.
+    result_message_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(EpochMs)
     updated_at: Mapped[int] = mapped_column(EpochMs)
     finished_at: Mapped[int | None] = mapped_column(EpochMs)
 
 
-_OPEN_TASK = text("status IN ('planning','running','waiting_approval')")
+_OPEN_TASK = text("status IN ('queued','planning','running','waiting_approval')")
 _LEASED = text("lease_owner IS NOT NULL")
 
 Index("idx_tasks_user", Task.user_id, Task.created_at.desc())
@@ -316,6 +332,38 @@ class Schedule(Base):
 
 
 Index("idx_schedule_due", Schedule.enabled, Schedule.next_run_at)
+
+
+class AppSetting(Base):
+    """Small server-side values that must survive a restart (the push keys).
+
+    The free plan has no secret store we can write to, so the VAPID key pair is
+    generated once and kept here; it never leaves the server.
+    """
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[int] = mapped_column(EpochMs)
+
+
+class PushSubscription(Base):
+    """One browser's push endpoint, so a finished task can reach the phone
+    while the app is closed."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(Text)
+    auth: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    last_ok_at: Mapped[int | None] = mapped_column(EpochMs)
+
+
+Index("idx_push_user", PushSubscription.user_id)
 
 
 class UsageCounter(Base):

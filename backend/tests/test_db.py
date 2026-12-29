@@ -19,11 +19,12 @@ NOW = 1_800_000_000_000  # beyond 32-bit range on purpose
 TABLES = {
     "users", "sessions", "conversations", "messages", "tasks", "task_steps",
     "memories", "approvals", "audit_log", "usage_counters",
-    "schedules", "invite_codes", "artifacts",
+    # accounts + schedules + notifications + artifacts
+    "invite_codes", "schedules", "push_subscriptions", "app_settings", "artifacts",
 }
 CASCADED = (
     m.Session, m.Conversation, m.Message, m.Task, m.TaskStep,
-    m.Memory, m.Approval, m.UsageCounter,
+    m.Memory, m.Approval, m.UsageCounter, m.PushSubscription,
 )
 
 
@@ -67,6 +68,9 @@ def seed(engine):
 
             m.UsageCounter(id="uc1", user_id="u1", day="2026-12-28", kind="llm",
                            updated_at=NOW),
+            m.PushSubscription(id="ps1", user_id="u1", endpoint="https://push.example/e1",
+                               p256dh="k", auth="a", created_at=NOW),
+            m.AppSetting(key="vapid_public_b64", value="x", updated_at=NOW),
         ])
 
 
@@ -91,7 +95,8 @@ def test_round_trip_all_tables(engine):
         assert (user.locale, user.plan, user.status) == ("ar-EG", "free", "active")
         task = s.get(m.Task, "t1")
         assert (task.status, task.steps_used, task.llm_calls_used, task.version) == (
-            "planning", 0, 0, 1)
+            "queued", 0, 0, 1)
+        assert task.attempts == 0
         assert task.created_at == NOW
         assert s.get(m.Message, "m1").content_bytes == 0
         assert s.get(m.Memory, "mem1").confidence == 1.0

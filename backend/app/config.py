@@ -22,6 +22,12 @@ class Settings(BaseSettings):
 
     # --- AI provider ---
     tick_key: str = ""                     # lets a free cron wake due schedules
+    # The background worker: one thread inside this service claims queued tasks.
+    # It is what makes a task finish after the page is closed.
+    worker_enabled: bool = True
+    worker_interval_seconds: int = 5
+    # Contact for the push service (a mailto: or https: URL, per RFC 8292).
+    push_contact: str = "https://mh-ai-dd2a.onrender.com"
     ai_provider: str = "gemini"            # <- the one-line switch
     ai_fallback_providers: str = "pollinations"  # comma separated, tried in order
     ai_model: str = ""                     # empty = the provider's default model

@@ -126,7 +126,9 @@ def context(
     """This conversation's own last messages, oldest first.
 
     Nothing from another conversation can reach this list: the query is scoped
-    to one id, which is what keeps a new thread clean.
+    to one id, which is what keeps a new thread clean. A message the user did
+    not write (a task card, a tool note) reaches the model as their own words,
+    because providers only know the two roles.
     """
     rows = db.execute(
         select(Message.role, Message.content)
@@ -134,7 +136,10 @@ def context(
         .order_by(Message.created_at.desc())
         .limit(limit)
     ).all()
-    return [{"role": role, "content": content} for role, content in reversed(rows)]
+    return [
+        {"role": role if role in ("user", "assistant") else "user", "content": content}
+        for role, content in reversed(rows)
+    ]
 
 
 class ConversationIn(BaseModel):

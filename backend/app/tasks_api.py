@@ -1,12 +1,15 @@
 """Task endpoints: start a task, watch it, answer its approvals.
 
-The loop itself lives in agent.py; this module is the HTTP skin around it and
-nothing more:
+The loop itself lives in agent.py and the queue in queue.py; this module is the
+HTTP skin around them and nothing more:
 
-* POST /api/tasks            start a task, return its id at once (202)
-* GET  /api/tasks            the caller's recent tasks
+* POST /api/tasks            put a task in the queue, return its id at once (202)
+* GET  /api/tasks            the caller's recent tasks (with the unread flag)
 * GET  /api/tasks/{id}       status plus every step so far
 * GET  /api/tasks/{id}/events  server-sent events, one snapshot per change
+* GET  /api/tasks/stream     one stream for the whole «مهامي» page
+* POST /api/tasks/seen       the user has looked: the badge goes away
+* POST /api/tasks/{id}/retry put a failed task back in the queue
 * GET  /api/approvals        approvals waiting for the caller
 * POST /api/approvals/{id}   approve or reject one, then let the task continue
 
@@ -27,16 +30,15 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session as OrmSession
 
-from . import ai, auth, approvals, conversations
+from . import approvals, auth, conversations, push, queue, worker
 from .agent import FINAL_STATUSES, AgentLoop
 from .auth import QuotaExceeded, get_current_user
 from .config import settings
-from .db import get_engine, get_session
+from .db import get_engine, get_session, utc_ms
 from .models import Approval, Task, TaskStep, User
-from .tools.registry import ToolRegistry, register_default_tools
 
 log = logging.getLogger("mh_ai.tasks")
 
@@ -87,55 +89,18 @@ def _session() -> OrmSession:
     return OrmSession(get_engine(), expire_on_commit=False)
 
 
-def _spender(user_id: str):
-    """The registry's quota hook: one unit, spent through the same ceiling."""
-
-    def spend(kind: str) -> None:
-        db = _session()
-        try:
-            user = db.get(User, user_id)
-            if user is None:
-                raise QuotaExceeded("الحساب مش موجود. افتح الصفحة تاني.")
-            auth.spend_quota(db, user, kind)
-            db.commit()
-        finally:
-            db.close()
-
-    return spend
-
-
-class _AiModel:
-    """The loop's model seam, bound to ai.decide.
-
-    AgentLoop calls `model.decide(...)`, so the module function is wrapped in a
-    tiny object; tests swap `ai.decide` and this picks the swap up.
-    """
-
-    def decide(self, *, system: str, messages: list[dict], tools: list[dict], timeout_s: float):
-        return ai.decide(system=system, messages=messages, tools=tools, timeout_s=timeout_s)
-
-
 def _loop(user_id: str) -> AgentLoop:
-    registry = ToolRegistry(quota_spender=_spender(user_id))
-    # Only the tools registered in the contract exist. read_file has no request
-    # file here yet, so it answers with its own clear "needs the file" message.
-    register_default_tools(registry)
-    return AgentLoop(_AiModel(), registry, _session, owner=f"api-{user_id[-8:]}")
+    """The same loop the worker builds: real tools, real quota, real database."""
+    return queue.make_loop(user_id)
 
 
 def _run_task(user_id: str, task_id: str) -> None:
-    """Advance a task in the background. Never raises into the caller."""
-    try:
-        _loop(user_id).run(task_id)
-    except Exception:  # noqa: BLE001 - the task row carries the failure
-        log.exception("task %s crashed", task_id)
+    """Advance a task in the background, then deliver its answer."""
+    queue.run_task(user_id, task_id)
 
 
 def _resume_task(user_id: str, task_id: str) -> None:
-    try:
-        _loop(user_id).resume_after_approval(task_id)
-    except Exception:  # noqa: BLE001
-        log.exception("task %s failed to resume", task_id)
+    queue.resume_task(user_id, task_id)
 
 
 def _task_or_404(task_id: str, user_id: str) -> Task:
@@ -167,11 +132,18 @@ def _snapshot(task_id: str, user_id: str) -> dict[str, Any]:
         return {
             "task_id": task.id,
             "goal": task.goal,
+            "title": task.title,
             "status": task.status,
             "result": task.result,
             "error": task.error,
             "steps_used": task.steps_used,
+            "attempts": task.attempts,
+            "conversation_id": task.conversation_id,
+            "result_message_id": task.result_message_id,
+            "created_at": task.created_at,
             "updated_at": task.updated_at,
+            "finished_at": task.finished_at,
+            "unread": bool(task.finished_at and task.seen_at is None),
             "steps": [
                 {
                     "idx": step.idx,
@@ -191,6 +163,38 @@ def _snapshot(task_id: str, user_id: str) -> dict[str, Any]:
                 "expires_at": pending.expires_at,
             },
         }
+    finally:
+        db.close()
+
+
+def _task_view(row: Task) -> dict[str, Any]:
+    """The short form a list needs: enough for the card, nothing heavy."""
+    return {
+        "task_id": row.id,
+        "goal": row.goal,
+        "title": row.title,
+        "status": row.status,
+        "result": row.result,
+        "error": row.error,
+        "steps_used": row.steps_used,
+        "attempts": row.attempts,
+        "conversation_id": row.conversation_id,
+        "created_at": row.created_at,
+        "finished_at": row.finished_at,
+        "unread": bool(row.finished_at and row.seen_at is None),
+    }
+
+
+def _list_for(user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    db = _session()
+    try:
+        rows = db.scalars(
+            select(Task)
+            .where(Task.user_id == user_id)
+            .order_by(Task.created_at.desc())
+            .limit(limit)
+        ).all()
+        return [_task_view(row) for row in rows]
     finally:
         db.close()
 
@@ -223,6 +227,9 @@ def create_task(
         raise HTTPException(
             status_code=503 if busy else 429, detail=str(exc)
         ) from exc
+    # The quota write is done with: commit it now so the second connection that
+    # creates the task never waits on this one's write lock.
+    db.commit()
 
     conversation_id = None
     if payload.conversation_id:
@@ -237,6 +244,9 @@ def create_task(
     loop = _loop(user.id)
     db = _session()
     try:
+        # The task goes into the database queue, so it runs whether or not the
+        # page stays open: the worker claims it, and closing the browser only
+        # means nobody is watching the card move.
         task = loop.create_task(db, user_id=user.id, goal=goal, conversation_id=conversation_id)
         if conversation_id:
             conversations.add_message(
@@ -245,6 +255,7 @@ def create_task(
     finally:
         db.close()      # an open session here would keep a write transaction alive
     _submit(_run_task, user.id, task.id)
+    worker.wake()
     return {
         "task_id": task.id,
         "conversation_id": conversation_id,
@@ -255,29 +266,105 @@ def create_task(
 
 @router.get("/tasks")
 def list_tasks(limit: int = Query(20, ge=1, le=50), user: User = Depends(get_current_user)):
+    tasks = _list_for(user.id, limit)
+    return {
+        "tasks": tasks,
+        "unread": sum(1 for task in tasks if task["unread"]),
+        "open": sum(1 for task in tasks if task["status"] not in FINAL_STATUSES),
+    }
+
+
+class SeenIn(BaseModel):
+    task_ids: list[str] | None = None
+
+
+@router.get("/tasks/stream")
+async def tasks_stream(
+    request: Request,
+    token: str | None = Query(None),
+    authorization: str | None = Header(default=None),
+):
+    """One stream for the «مهامي» page: the caller's task list, live.
+
+    Declared before /tasks/{task_id} so "stream" is never read as a task id.
+    """
+    raw = _token_from_query(token, authorization)
+    if not raw:
+        raise HTTPException(status_code=401, detail="الجلسة مش صالحة. سجّل الدخول تاني.")
     db = _session()
     try:
-        rows = db.scalars(
-            select(Task)
-            .where(Task.user_id == user.id)
-            .order_by(Task.created_at.desc())
-            .limit(limit)
-        ).all()
-        return {
-            "tasks": [
-                {
-                    "task_id": row.id,
-                    "goal": row.goal,
-                    "status": row.status,
-                    "created_at": row.created_at,
-                    "result": row.result,
-                    "error": row.error,
-                }
-                for row in rows
-            ]
-        }
+        user = auth.user_for_token(db, raw)
     finally:
         db.close()
+    if user is None:
+        raise HTTPException(status_code=401, detail="الجلسة مش صالحة. سجّل الدخول تاني.")
+    user_id = user.id
+
+    async def stream():
+        last = ""
+        deadline = asyncio.get_event_loop().time() + STREAM_SECONDS
+        while asyncio.get_event_loop().time() < deadline:
+            if await request.is_disconnected():
+                return
+            tasks = _list_for(user_id, 30)
+            payload = json.dumps({"tasks": tasks}, ensure_ascii=False, default=str)
+            if payload != last:
+                yield f"data: {payload}\n\n"
+                last = payload
+            await asyncio.sleep(1.5)
+        yield "event: done\ndata: {}\n\n"
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/tasks/seen")
+def seen(payload: SeenIn | None = None, user: User = Depends(get_current_user)):
+    """Mark finished tasks as looked at: the «جديد» badge goes away."""
+    ids = payload.task_ids if payload else None
+    marked = queue.mark_seen(user.id, ids)
+    return {"ok": True, "marked": marked}
+
+
+@router.post("/tasks/{task_id}/retry", status_code=202)
+def retry_task(task_id: str, user: User = Depends(get_current_user)):
+    """Put a stopped task back in the queue and let a worker carry on.
+
+    The steps already done are kept, so the agent continues from where it
+    stopped instead of starting over.
+    """
+    db = _session()
+    try:
+        task = db.get(Task, task_id)
+        if task is None or task.user_id != user.id:
+            raise HTTPException(status_code=404, detail="المهمة دي مش موجودة.")
+        if task.status not in ("failed", "canceled"):
+            raise HTTPException(status_code=409, detail="المهمة دي لسه شغالة أو خلصت.")
+        db.execute(
+            update(Task)
+            .where(Task.id == task_id)
+            .values(
+                status="queued",
+                error=None,
+                finished_at=None,
+                seen_at=None,
+                result_message_id=None,
+                attempts=0,
+                queued_at=utc_ms(),
+                updated_at=utc_ms(),
+                lease_owner=None,
+                lease_expires_at=None,
+                version=Task.version + 1,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+    worker.wake()
+    return {"ok": True, "task_id": task_id, "status": "queued"}
 
 
 @router.get("/tasks/{task_id}")

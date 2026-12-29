@@ -306,6 +306,59 @@
   #panel .close{min-height:44px;width:100%;margin-top:12px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer}
   #panel .empty{font-size:12.5px;color:#6a6b74;padding:8px 2px}
 
+  /* ---------- «مهامي»: the task page ---------- */
+  .hbtn .badge{
+    position:absolute;top:-3px;inset-inline-end:-4px;min-width:16px;height:16px;border-radius:9px;
+    background:#b8433c;color:#fff;font-size:10px;line-height:16px;text-align:center;padding:0 3px;
+    font-weight:600;box-shadow:0 0 0 2px var(--bg,#111216);
+  }
+  .hbtn{position:relative}
+  #panel .notebar{
+    display:flex;align-items:center;gap:10px;border:1px solid #3a3527;background:#211f18;
+    border-radius:12px;padding:9px 11px;margin-bottom:10px;font-size:12px;color:#d8cfae;line-height:1.5;
+  }
+  #panel .notebar span{flex:1}
+  #panel .notebar button{
+    min-height:36px;padding:6px 12px;border-radius:10px;border:1px solid #4a4326;background:#2a2620;
+    color:var(--gold);font-family:inherit;font-size:12px;cursor:pointer;white-space:nowrap;
+  }
+  #panel .tfilter{display:flex;gap:6px;margin:2px 0 4px}
+  #panel .tfilter button{
+    flex:1;min-height:38px;border-radius:10px;border:1px solid var(--line);background:transparent;
+    color:#9a9ba4;font-family:inherit;font-size:12.5px;cursor:pointer;
+  }
+  #panel .tfilter button.on{background:#26272f;color:var(--ivory);border-color:#3a3b45}
+  #panel .live{font-size:10.5px;color:#5f6068;margin-inline-start:6px}
+  #panel .taskrow{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px;background:var(--card2)}
+  #panel .taskrow.unread{border-color:#4a4326;box-shadow:inset 3px 0 0 var(--gold)}
+  #panel .taskrow .g{font-size:13px;color:var(--ivory);line-height:1.6;word-break:break-word}
+  #panel .taskrow .row{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
+  #panel .chip{font-size:11px;border-radius:999px;padding:2px 9px;border:1px solid var(--line);color:#9a9ba4}
+  #panel .chip.run{color:var(--gold);border-color:#4a4326;background:#211f18}
+  #panel .chip.ok{color:#9fd8b4;border-color:#2c5c40;background:#18251d}
+  #panel .chip.bad{color:#e9a5a0;border-color:#5c2c2c;background:#251818}
+  #panel .chip.wait{color:#e7cf92;border-color:#4a4326;background:#241f15}
+  #panel .when{font-size:11px;color:#7d7e88}
+  #panel .new{font-size:10px;color:var(--gold);border:1px solid #4a4326;border-radius:999px;padding:1px 7px}
+  #panel .taskrow .acts{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}
+  #panel .taskrow .acts button{
+    min-height:40px;padding:7px 12px;border-radius:10px;border:1px solid var(--line);
+    background:var(--card);color:var(--ivory);font-family:inherit;font-size:12px;cursor:pointer;
+  }
+  #panel .taskrow .acts button.main{color:var(--gold);border-color:#4a4326}
+  #panel .tdetail{margin-top:9px;border-top:1px solid var(--line);padding-top:9px;display:flex;flex-direction:column;gap:7px}
+  #panel .tdetail ol{margin:0;padding-inline-start:18px;font-size:12px;color:#a9a7a0;line-height:1.8}
+  #panel .tdetail .res{font-size:12.5px;color:var(--ivory);line-height:1.7;white-space:pre-wrap;word-break:break-word}
+  #panel .tdetail .errline{font-size:12.5px;color:#e9a5a0;line-height:1.7}
+
+  /* the answer, as a message in the thread that asked for it */
+  .resultbubble{padding:10px 12px}
+  .resultbubble .rtag{font-size:10.5px;color:var(--gold);letter-spacing:.2px;margin-bottom:6px}
+  .resultbubble.bad .rtag{color:#e9a5a0}
+  .resultbubble .rtext{font-size:13.5px;line-height:1.75;color:var(--ivory);white-space:pre-wrap;word-break:break-word}
+  .resultbubble .rmore{margin-top:6px;background:#191b20;border:1px solid #2a2c33;color:#cfd0d6;
+    border-radius:8px;padding:4px 10px;font-size:12px;font-family:inherit;cursor:pointer}
+
   /* scroll to bottom */
   .to-bottom[hidden]{display:none}
   .to-bottom{
@@ -358,11 +411,12 @@
         <g class="mute"><line x1="16" y1="9" x2="21" y2="15"/><line x1="21" y1="9" x2="16" y2="15"/></g>
       </svg>
     </button>
-    <button id="btnTasks" class="hbtn" type="button" aria-label="المهام والموافقات" title="المهام والموافقات">
+    <button id="btnTasks" class="hbtn" type="button" aria-label="مهامي" title="مهامي — كل مهمة وحالتها">
       <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
         <circle cx="3.5" cy="6" r="1.2"/><circle cx="3.5" cy="12" r="1.2"/><circle cx="3.5" cy="18" r="1.2"/>
       </svg>
+      <span class="badge" id="taskBadge" hidden>0</span>
     </button>
     <button id="newChat" class="hbtn" type="button" aria-label="محادثة جديدة" title="محادثة جديدة">✚</button>
   </div>
@@ -414,12 +468,21 @@
 <main id="chat" aria-live="polite" aria-label="المحادثة"></main>
 <button id="toBottom" class="to-bottom" type="button" hidden aria-label="روح لآخر رسالة">↓</button>
 
-<div id="panel" hidden role="dialog" aria-modal="true" aria-label="المهام والموافقات">
+<div id="panel" hidden role="dialog" aria-modal="true" aria-label="مهامي">
   <div class="sheet">
-    <h3>المهام والموافقات</h3>
+    <h3>مهامي</h3>
+    <div class="notebar" id="notifyBar" hidden>
+      <span>عايز يوصلك إشعار أول ما المهمة تخلص، حتى لو الصفحة مقفولة؟</span>
+      <button id="btnNotify" type="button">فعّل الإشعارات</button>
+    </div>
+    <div class="tfilter" id="taskFilter">
+      <button class="on" data-f="all" type="button">الكل</button>
+      <button data-f="open" type="button">شغالة</button>
+      <button data-f="done" type="button">خلصت</button>
+    </div>
     <div class="sect">مستني موافقتك</div>
     <div id="pApprovals"><div class="empty">مفيش حاجة مستنية موافقة.</div></div>
-    <div class="sect">آخر المهام</div>
+    <div class="sect">المهام<span class="live" id="taskLive"></span></div>
     <div id="pTasks"><div class="empty">لسه مفيش مهام.</div></div>
     <button class="close" id="panelClose" type="button">اقفل</button>
   </div>
@@ -1466,9 +1529,37 @@ const pTasks    = document.getElementById('pTasks');
 const pApprovals= document.getElementById('pApprovals');
 
 const TASK_LABEL = {
-  planning:'بخطط…', running:'بينفّذ…', waiting_approval:'مستني موافقتك',
+  queued:'في الطابور…', planning:'بخطط…', running:'بينفّذ…', waiting_approval:'مستني موافقتك',
   done:'خلصت', failed:'وقفت', canceled:'اتلغت'
 };
+const TASK_CHIP = {
+  queued:'', planning:'run', running:'run', waiting_approval:'wait',
+  done:'ok', failed:'bad', canceled:''
+};
+const FINAL = ['done','failed','canceled'];
+
+/* The answer arrives as its own message in the thread, so the card stays a
+   progress card and the result is a bubble like any other answer. */
+function resultBubble(text, status, taskId){
+  const { row, bubble } = makeRow('bot');
+  bubble.classList.add('resultbubble');
+  if (status && status !== 'done') bubble.classList.add('bad');
+  const tag = document.createElement('div'); tag.className = 'rtag';
+  tag.textContent = status === 'done' ? 'نتيجة المهمة' : 'المهمة وقفت';
+  const body = document.createElement('div'); body.className = 'rtext';
+  const long = text.length > 420 || text.split('\n').length > 8;
+  body.textContent = long ? text.split('\n').slice(0, 6).join('\n') + '…' : text;
+  bubble.append(tag, body);
+  if (long){
+    const more = document.createElement('button');
+    more.type = 'button'; more.className = 'rmore'; more.textContent = 'اعرض الكل';
+    more.onclick = () => { body.textContent = text; more.remove(); };
+    bubble.appendChild(more);
+  }
+  if (taskId) row.dataset.result = taskId;
+  chat.appendChild(row); scrollDown(true);
+  return row;
+}
 
 function taskCard(goal){
   const { row, bubble } = makeRow('bot');
@@ -1536,8 +1627,8 @@ function renderTask(card, snap){
     li.textContent = name + ' — ' + word;
     card.steps.appendChild(li);
   });
-  if (snap.result) renderAnswer(card, snap.result);
-  else if (snap.error && s === 'failed') renderAnswer(card, snap.error);
+  if (snap.result && !snap.result_message_id) renderAnswer(card, snap.result);
+  else if (snap.error && s === 'failed' && !snap.result_message_id) renderAnswer(card, snap.error);
   else card.ans.hidden = true;
   card.acts.innerHTML = '';
   if (snap.approval){
@@ -1602,7 +1693,7 @@ function followTask(taskId, card){
     if (w.stopped || !snap) return;
     if (snap.error === 'not_found'){ stop(); return; }
     renderTask(w.card, snap);
-    if (['done','failed','canceled'].includes(snap.status)) stop();
+    if (FINAL.includes(snap.status)){ finishTask(snap); stop(); }
   };
 
   /* The stream is the fast path; the poll is the safety net, so a stream that
@@ -1639,9 +1730,12 @@ async function runTask(goal){
     if (data.conversation_id) convId = data.conversation_id;
     card.row.dataset.task = data.task_id;
     card.row._card = card;
-    renderTask(card, { status:'planning', steps: [], task_id: data.task_id });
+    renderTask(card, { status: data.status || 'queued', steps: [], task_id: data.task_id });
     followTask(data.task_id, card);
     loadConversations();
+    /* Asked here, on a real tap, and only once: after this the answer finds
+       the user even with the app closed. */
+    if ('Notification' in window && Notification.permission === 'default') askNotifications(true);
   } catch(err){
     card.st.className = 'tstat bad';
     card.st.textContent = (err && err.detail) || 'مش قادر أشغّل المهمة دلوقتي.';
@@ -1672,56 +1766,327 @@ function prow(goal, meta, actions){
   return row;
 }
 
-async function refreshPanel(){
+/* ---------- when a task ends: the answer, the badge, the notification ---------- */
+const delivered = new Set();   /* task id -> its result is already on screen */
+const notified  = new Set();   /* task id -> the user already heard about it */
+
+function finishTask(snap){
+  if (!snap || !snap.task_id) return;
+  const id = snap.task_id;
+  if (snap.result_message_id && !delivered.has(id)){
+    /* The answer belongs to one thread: if this is not that thread, it is
+       waiting there when the user opens it. */
+    if (!snap.conversation_id || snap.conversation_id === convId){
+      delivered.add(id);
+      const text = taskText(snap.status === 'done' ? snap.result : (snap.error || ''));
+      if (text) resultBubble(text, snap.status, id);
+    }
+  }
+  notifyTask(snap);
+  refreshBadge();
+  if (!panel.hidden) loadTasks();
+}
+
+function notifyTask(snap){
+  if (!snap || !snap.task_id || notified.has(snap.task_id)) return;
+  notified.add(snap.task_id);
+  const done = snap.status === 'done';
+  const goal = String(snap.goal || 'مهمتك');
+  const title = (done ? 'خلصت: ' : 'وقفت: ') + goal.slice(0, 60);
+  const body = taskText(done ? snap.result : (snap.error || '')).slice(0, 140);
+  if (!document.hidden && 'Notification' in window && Notification.permission === 'granted'){
+    /* The user is looking at the app: a quiet in-app note is enough. */
+    note(title + (body ? ' — ' + body : ''));
+    return;
+  }
+  if ('Notification' in window && Notification.permission === 'granted'){
+    if (navigator.serviceWorker && navigator.serviceWorker.ready){
+      navigator.serviceWorker.ready
+        .then(reg => reg.showNotification(title, {
+          body, icon:'/static/icons/icon-192.png', badge:'/static/icons/icon-192.png',
+          tag: snap.task_id, data:{ task_id: snap.task_id, conversation_id: snap.conversation_id || null }
+        }))
+        .catch(() => {});
+      return;
+    }
+    try { new Notification(title, { body, icon:'/static/icons/icon-192.png', tag: snap.task_id }); } catch(e){}
+    return;
+  }
+  if (!document.hidden) note(title + (body ? ' — ' + body : ''));
+}
+
+/* Permission is asked once, when the user starts a task (a real tap). */
+async function askNotifications(quiet){
+  if (!('Notification' in window)){
+    if (!quiet) note('المتصفح ده مش بيدعم الإشعارات، بس النتيجة هتلاقيها في «مهامي» وفي المحادثة.');
+    return false;
+  }
+  let perm = Notification.permission;
+  if (perm === 'default'){
+    try { perm = await Notification.requestPermission(); } catch(e){ perm = 'denied'; }
+  }
+  if (perm !== 'granted'){
+    if (!quiet) note('الإشعارات مقفولة من إعدادات المتصفح. النتيجة هتظهر في «مهامي» زي ما هي.');
+    return false;
+  }
+  subscribePush();
+  if (!quiet) note('تمام، هينبهك أول ما أي مهمة تخلص.');
+  return true;
+}
+
+function urlB64ToBytes(base64String){
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+/* A push subscription is what lets the notification arrive with the app shut. */
+async function subscribePush(){
+  try {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    const res = await apiFetch('/api/push/public-key');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.key) return;
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub){
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlB64ToBytes(data.key)
+      });
+    }
+    const raw = sub.toJSON();
+    await postJSON('/api/push/subscribe', { endpoint: raw.endpoint, keys: raw.keys }, 15000);
+  } catch(e){ /* no push here: the in-app badge still works */ }
+}
+
+/* ---------- the tasks page: «مهامي» ---------- */
+let taskList = [];
+let taskFilterMode = 'all';
+let taskPoll = null;
+let taskStream = null;
+
+async function loadTasks(){
   try {
     const [tasksRes, apprRes] = await Promise.all([
-      apiFetch('/api/tasks?limit=10'),
+      apiFetch('/api/tasks?limit=30'),
       apiFetch('/api/approvals')
     ]);
-    const tasks = tasksRes.ok ? (await tasksRes.json()).tasks || [] : [];
+    const data = tasksRes.ok ? await tasksRes.json() : { tasks: [] };
     const apprs = apprRes.ok ? (await apprRes.json()).approvals || [] : [];
-
-    pApprovals.innerHTML = '';
-    if (!apprs.length){
-      const e = document.createElement('div'); e.className = 'empty';
-      e.textContent = 'مفيش حاجة مستنية موافقة.'; pApprovals.appendChild(e);
-    }
-    apprs.forEach(a => {
-      const yes = document.createElement('button'); yes.type='button'; yes.className='yes'; yes.textContent='وافق';
-      const no = document.createElement('button'); no.type='button'; no.className='no'; no.textContent='ارفض';
-      yes.onclick = () => decideApproval(a.id, 'approve', [yes, no], a.task_id, null);
-      no.onclick = () => decideApproval(a.id, 'reject', [yes, no], a.task_id, null);
-      pApprovals.appendChild(prow(a.summary, 'مهمة: ' + (a.task_id || '—'), [yes, no]));
-    });
-
-    pTasks.innerHTML = '';
-    if (!tasks.length){
-      const e = document.createElement('div'); e.className = 'empty';
-      e.textContent = 'لسه مفيش مهام.'; pTasks.appendChild(e);
-    }
-    tasks.forEach(t => {
-      pTasks.appendChild(prow(t.goal, (TASK_LABEL[t.status] || t.status) + (t.error ? ' — ' + t.error : ''), []));
-    });
+    applyTasks(data.tasks || []);
+    renderApprovals(apprs);
   } catch(e){}
+}
+
+function applyTasks(list){
+  const before = new Map(taskList.map(t => [t.task_id, t.status]));
+  taskList = list;
+  list.forEach(t => {
+    const was = before.get(t.task_id);
+    if (was && was !== t.status && FINAL.includes(t.status)) notifyTask(t);
+  });
+  renderTasks();
+  setBadge(list.filter(t => t.unread).length);
+}
+
+function renderApprovals(apprs){
+  pApprovals.innerHTML = '';
+  if (!apprs.length){
+    const e = document.createElement('div'); e.className = 'empty';
+    e.textContent = 'مفيش حاجة مستنية موافقة.'; pApprovals.appendChild(e);
+    return;
+  }
+  apprs.forEach(a => {
+    const yes = document.createElement('button'); yes.type='button'; yes.className='yes'; yes.textContent='وافق';
+    const no = document.createElement('button'); no.type='button'; no.className='no'; no.textContent='ارفض';
+    yes.onclick = () => decideApproval(a.id, 'approve', [yes, no], a.task_id, null);
+    no.onclick = () => decideApproval(a.id, 'reject', [yes, no], a.task_id, null);
+    pApprovals.appendChild(prow(a.summary, 'مهمة: ' + (a.task_id || '—'), [yes, no]));
+  });
+}
+
+function renderTasks(){
+  const shown = taskList.filter(t => {
+    if (taskFilterMode === 'open') return !FINAL.includes(t.status);
+    if (taskFilterMode === 'done') return FINAL.includes(t.status);
+    return true;
+  });
+  pTasks.innerHTML = '';
+  if (!shown.length){
+    const e = document.createElement('div'); e.className = 'empty';
+    e.textContent = taskFilterMode === 'done' ? 'لسه مفيش مهمة خلصت.' :
+      (taskFilterMode === 'open' ? 'مفيش مهمة شغالة دلوقتي.' : 'لسه مفيش مهام.');
+    pTasks.appendChild(e);
+    return;
+  }
+  shown.forEach(t => pTasks.appendChild(taskRow(t)));
+}
+
+function taskRow(t){
+  const row = document.createElement('div');
+  row.className = 'taskrow' + (t.unread ? ' unread' : '');
+
+  const g = document.createElement('div'); g.className = 'g';
+  g.textContent = t.goal;
+
+  const meta = document.createElement('div'); meta.className = 'row';
+  const chip = document.createElement('span');
+  chip.className = 'chip ' + (TASK_CHIP[t.status] || '');
+  chip.textContent = TASK_LABEL[t.status] || t.status;
+  const when = document.createElement('span'); when.className = 'when';
+  when.textContent = timeAgo(t.finished_at || t.created_at);
+  meta.append(chip, when);
+  if (t.unread){
+    const fresh = document.createElement('span'); fresh.className = 'new'; fresh.textContent = 'جديد';
+    meta.appendChild(fresh);
+  }
+
+  const acts = document.createElement('div'); acts.className = 'acts';
+  const toggle = document.createElement('button');
+  toggle.type = 'button'; toggle.className = 'main';
+  toggle.textContent = (t.result || t.error) ? 'اعرض النتيجة' : 'اعرض الخطوات';
+  acts.appendChild(toggle);
+
+  if (t.conversation_id){
+    const open = document.createElement('button');
+    open.type = 'button'; open.textContent = 'افتح المحادثة';
+    open.onclick = () => { closePanel(); openConversation(t.conversation_id); };
+    acts.appendChild(open);
+  }
+  if (t.status === 'failed' || t.status === 'canceled'){
+    const again = document.createElement('button');
+    again.type = 'button'; again.textContent = 'جرّب تاني';
+    again.onclick = async () => {
+      again.disabled = true;
+      const out = await postJSON('/api/tasks/' + t.task_id + '/retry', {}, 20000).catch(() => ({ ok:false }));
+      if (!out.ok){ addError((out.data && out.data.detail) || 'مش قادر أشغل المهمة تاني دلوقتي.'); again.disabled = false; return; }
+      loadTasks();
+      const card = cardFor(t.task_id);
+      if (card) followTask(t.task_id, card);
+    };
+    acts.appendChild(again);
+  }
+
+  row.append(g, meta, acts);
+
+  let detail = null;
+  toggle.onclick = async () => {
+    if (detail){ detail.remove(); detail = null; toggle.textContent = (t.result || t.error) ? 'اعرض النتيجة' : 'اعرض الخطوات'; return; }
+    toggle.textContent = 'اقفل';
+    detail = document.createElement('div'); detail.className = 'tdetail';
+    detail.textContent = 'بجيب التفاصيل…';
+    row.appendChild(detail);
+    const res = await apiFetch('/api/tasks/' + t.task_id).catch(() => null);
+    const snap = res && res.ok ? await res.json() : null;
+    detail.innerHTML = '';
+    if (snap && snap.steps && snap.steps.length){
+      const list = document.createElement('ol');
+      snap.steps.forEach(step => {
+        const li = document.createElement('li');
+        const name = step.tool || (step.kind === 'answer' ? 'الرد' : step.kind);
+        const word = ({ok:'تم', unknown:'مش متأكد', pending:'مستني', skipped:'اتخطى'})[step.status] || 'فشل';
+        li.textContent = name + ' — ' + word;
+        list.appendChild(li);
+      });
+      detail.appendChild(list);
+    }
+    const text = taskText((snap && snap.result) || t.result || '');
+    const errText = taskText((snap && snap.error) || t.error || '');
+    if (text){
+      const res2 = document.createElement('div'); res2.className = 'res'; res2.textContent = text;
+      detail.appendChild(res2);
+    } else if (errText){
+      const bad = document.createElement('div'); bad.className = 'errline'; bad.textContent = errText;
+      detail.appendChild(bad);
+    } else if (!snap || !snap.steps || !snap.steps.length){
+      const none = document.createElement('div'); none.className = 'when'; none.textContent = 'لسه مفيش تفاصيل.';
+      detail.appendChild(none);
+    }
+  };
+
+  return row;
+}
+
+const taskBadge = document.getElementById('taskBadge');
+function setBadge(n){
+  if (!taskBadge) return;
+  taskBadge.textContent = n > 9 ? '9+' : String(n);
+  taskBadge.hidden = !n;
+}
+async function refreshBadge(){
+  try {
+    const res = await apiFetch('/api/tasks?limit=30');
+    if (!res.ok) return;
+    const data = await res.json();
+    setBadge(data.unread || 0);
+  } catch(e){}
+}
+async function markTasksSeen(){
+  try { await postJSON('/api/tasks/seen', {}, 15000); } catch(e){}
+  setBadge(0);
+}
+
+function startTaskLive(){
+  stopTaskLive();
+  /* The stream is the fast path; the poll keeps it right when a stream dies. */
+  taskPoll = setInterval(() => { if (!panel.hidden) loadTasks(); }, 5000);
+  if (!token) return;
+  try {
+    taskStream = new EventSource('/api/tasks/stream?token=' + encodeURIComponent(token));
+    taskStream.onmessage = ev => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && Array.isArray(data.tasks)) applyTasks(data.tasks);
+      } catch(e){}
+    };
+  } catch(e){ taskStream = null; }
+}
+function stopTaskLive(){
+  if (taskPoll){ clearInterval(taskPoll); taskPoll = null; }
+  if (taskStream){ try { taskStream.close(); } catch(e){} taskStream = null; }
 }
 
 let panelTimer = null;
 function openPanel(){
   panel.hidden = false;
-  refreshPanel();
-  clearInterval(panelTimer);
-  /* A task can finish while the panel is open: keep it current instead of
-     showing whatever was true the moment it opened. */
-  panelTimer = setInterval(() => { if (!panel.hidden) refreshPanel(); }, 5000);
+  if (notifyBar && !notifyBar.dataset.done && 'Notification' in window && Notification.permission === 'default'){
+    notifyBar.hidden = false;
+  }
+  loadTasks();
+  startTaskLive();
+  markTasksSeen();
 }
 function closePanel(){
   panel.hidden = true;
+  stopTaskLive();
   clearInterval(panelTimer);
   panelTimer = null;
 }
+function refreshPanel(){ return loadTasks(); }
 tasksBtn.addEventListener('click', openPanel);
 panelClose.addEventListener('click', closePanel);
 panel.addEventListener('click', e => { if (e.target === panel) closePanel(); });
+
+document.getElementById('taskFilter').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-f]');
+  if (!btn) return;
+  taskFilterMode = btn.dataset.f;
+  Array.from(btn.parentNode.children).forEach(b => b.classList.toggle('on', b === btn));
+  renderTasks();
+});
+
+const btnNotify = document.getElementById('btnNotify');
+if (btnNotify){
+  btnNotify.addEventListener('click', async () => {
+    const ok = await askNotifications(false);
+    if (ok){ notifyBar.dataset.done = '1'; notifyBar.hidden = true; }
+  });
+}
 
 /* ---------- boot ---------- */
 /* ---------- sign in / sign up ---------- */
@@ -2164,20 +2529,27 @@ async function openConversation(id){
   clearChat();
   hideWelcome();
   (data.messages || []).forEach(m => {
+    const meta = m.meta || {};
     if (m.role === 'user'){
       addBubble(m.content, 'me');
       history.push({ role:'user', content: m.content });
+    } else if (m.role === 'assistant' && meta.kind === 'task_result'){
+      /* The answer a task left behind while the page was closed: it belongs to
+         this thread, and it is read here exactly like a normal reply. */
+      if (meta.task_id) delivered.add(meta.task_id);
+      resultBubble(taskText(m.content), meta.status || 'done', meta.task_id || null);
+      history.push({ role:'assistant', content: m.content });
     } else if (m.role === 'assistant'){
       addBubble(fmt(m.content), 'bot', { html:true, raw: m.content });
       if (m.meta && m.meta.artifact) addArtifactBubble(m.meta.artifact);
       history.push({ role:'assistant', content: m.content });
     } else if (m.role === 'task'){
       const card = taskCard(m.content || 'مهمة');
-      const taskId = (m.meta && m.meta.task_id) || null;
+      const taskId = meta.task_id || null;
       if (taskId){
         card.row.dataset.task = taskId;
         card.row._card = card;
-        renderTask(card, { status:'planning', steps: [], task_id: taskId });
+        renderTask(card, { status:'queued', steps: [], task_id: taskId });
         followTask(taskId, card);
       }
     }
@@ -2265,7 +2637,19 @@ fetch('/health', { cache:'no-store' })
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+  /* Tapping the notification brings the user to the thread that asked. */
+  navigator.serviceWorker.addEventListener('message', ev => {
+    const data = ev.data || {};
+    if (data.kind === 'task_done' && data.conversation_id) openConversation(data.conversation_id);
+  });
+  /* Permission already granted on this phone: make sure the server still has
+     this browser's endpoint, so a closed app is still reachable. */
+  if ('Notification' in window && Notification.permission === 'granted') subscribePush();
 }
+
+/* The badge is there on every open: a task may have finished while the app
+   was closed, and that is exactly the case this page exists for. */
+refreshBadge();
 </script>
 </body>
 </html>

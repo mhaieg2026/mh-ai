@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS users (
   locale        TEXT NOT NULL DEFAULT 'ar-EG',
   plan          TEXT NOT NULL DEFAULT 'free',   -- free | plus | pro | business
   status        TEXT NOT NULL DEFAULT 'active', -- active | suspended | deleted
+  password_hash TEXT,                           -- للحسابات اللي بتدخل بكلمة سر (اختياري)
+  role          TEXT NOT NULL DEFAULT 'user',   -- user | admin
+  last_login_at BIGINT,
   created_at    BIGINT NOT NULL,
   updated_at    BIGINT NOT NULL
 );
@@ -101,8 +104,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   conversation_id   TEXT REFERENCES conversations(id) ON DELETE SET NULL,
   goal              TEXT NOT NULL,
   title             TEXT,
-  status            TEXT NOT NULL DEFAULT 'planning',
-                    -- planning | running | waiting_approval | done | failed | canceled
+  status            TEXT NOT NULL DEFAULT 'queued',
+                    -- queued | planning | running | waiting_approval | done | failed | canceled
+                    -- queued = مستنية عامل ياخدها (الطابور نفسه في نفس الجدول)
   result            TEXT,
   error             TEXT,
   steps_used        INTEGER NOT NULL DEFAULT 0,
@@ -110,12 +114,16 @@ CREATE TABLE IF NOT EXISTS tasks (
   version           INTEGER NOT NULL DEFAULT 1,
   lease_owner       TEXT,
   lease_expires_at  BIGINT,
+  attempts          INTEGER NOT NULL DEFAULT 0, -- كام مرة عامل شالها (لإعادة المحاولة بعد وقوع)
+  queued_at         BIGINT,
+  seen_at           BIGINT,                     -- آخر مرة المستخدم شاف النتيجة (شارة «جديد»)
+  result_message_id TEXT,                       -- رسالة النتيجة في المحادثة، مرة واحدة بس
   created_at        BIGINT NOT NULL,
   updated_at        BIGINT NOT NULL,
   finished_at       BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_tasks_open ON tasks(status) WHERE status IN ('planning','running','waiting_approval');
+CREATE INDEX IF NOT EXISTS idx_tasks_open ON tasks(status) WHERE status IN ('queued','planning','running','waiting_approval');
 CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(lease_expires_at) WHERE lease_owner IS NOT NULL;
 
 -- ٦) خطوات المهمة
@@ -199,6 +207,52 @@ CREATE TABLE IF NOT EXISTS usage_counters (
   count       INTEGER NOT NULL DEFAULT 0,
   updated_at  BIGINT NOT NULL,
   UNIQUE(user_id, day, kind)
+);
+
+-- ١١) أكواد الدعوة (التسجيل بكود، مش مفتوح للكل)
+CREATE TABLE IF NOT EXISTS invite_codes (
+  id         TEXT NOT NULL PRIMARY KEY,
+  code       TEXT NOT NULL UNIQUE,
+  created_by TEXT,
+  note       TEXT,
+  created_at BIGINT NOT NULL,
+  expires_at BIGINT,
+  used_at    BIGINT,
+  used_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_invite_code ON invite_codes(code);
+
+-- ١٢) المهام المجدولة (تشغل نفسها بعد شوية أو كل فترة)
+CREATE TABLE IF NOT EXISTS schedules (
+  id            TEXT NOT NULL PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  goal          TEXT NOT NULL,
+  every_minutes INTEGER,          -- تكرار، أو NULL لمهمة مرة واحدة
+  next_run_at   BIGINT NOT NULL,
+  last_run_at   BIGINT,
+  enabled       BOOLEAN NOT NULL DEFAULT true,
+  created_at    BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schedule_due ON schedules(enabled, next_run_at);
+
+-- ١٣) إشعارات المتصفح (Web Push)
+-- endpoint: عنوان الاشتراك عند متصفح المستخدم، فريد لكل جهاز.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id         TEXT NOT NULL PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint   TEXT NOT NULL UNIQUE,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  last_ok_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+
+-- ١٤) إعدادات السيرفر اللي لازم تعيش بعد إعادة التشغيل (مفاتيح VAPID)
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        TEXT NOT NULL PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at BIGINT NOT NULL
 );
 
 -- ===== ملاحظات على SQLite (للتطوير والاختبارات بس) =====
