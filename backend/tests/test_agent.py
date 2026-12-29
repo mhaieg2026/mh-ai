@@ -14,6 +14,7 @@ from app.agent import AgentLoop, ModelReply, reap_stale_tasks
 from app.db import get_engine, init_db, new_id
 from app.models import Approval, Task, TaskStep, User
 from app.tools.registry import (
+    ReadFileParams,
     NowParams,
     SearchWebParams,
     SendMessageParams,
@@ -364,3 +365,31 @@ def test_plain_text_unwraps_the_envelope_and_drops_markdown():
     assert plain_text("**الخلاصة**\n## تفاصيل\n- نقطة") == "الخلاصة\nتفاصيل\n- نقطة"
     assert plain_text("```\nنص الكود\n```") == "نص الكود"   # fences never reach the user
     assert "`" not in plain_text("شوف `الكود` ده")
+
+
+def test_a_tool_that_cannot_run_does_not_kill_the_task(env):
+    """read_file has no file in a background task; the agent must be able to move on."""
+    _, factory = env
+    calls = []
+    registry = make_registry(calls)
+
+    def broken_adapter(args):
+        calls.append(("read_file", args))
+        return fatal("قراءة الملفات محتاجة الملف يبعت مع الطلب")
+
+    registry.register(
+        ToolSpec("read_file", "اقرا ملف", ReadFileParams, False, 5, "file", True,
+                 verify=lambda r: True, adapter=broken_adapter)
+    )
+    model = FakeModel([
+        ModelReply(tool_name="read_file", tool_args={"file_id": "f1"}),
+        ModelReply(tool_name="search_web", tool_args={"query": "سعر الدولار"}),
+        ModelReply(text="الدولار زي ما قالت النتيجة"),
+    ])
+    loop = AgentLoop(model, registry, factory, now=lambda: NOW)
+    task_id = new_task(loop, factory)
+
+    task = loop.run(task_id)
+
+    assert task.status == "done", task.error
+    assert [name for name, _ in calls] == ["read_file", "search_web"]

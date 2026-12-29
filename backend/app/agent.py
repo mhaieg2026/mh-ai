@@ -336,7 +336,15 @@ class AgentLoop:
         if verified:
             return result
         if result.status == "fatal":
-            self._fail(task_id, f"الأداة «{name}» مش متاحة: {result.error or 'سبب غير معروف'}")
+            # A tool that cannot run in this context (read_file with no file in a
+            # background task, for one) is information, not the end of the task:
+            # the agent is told and picks another tool. It only stops when the
+            # same call or the failures across the task pile up.
+            if spec is None or (
+                self._attempts(task_id, name, args_hash) >= MAX_ATTEMPTS
+                or self._failed_verifies(task_id) >= MAX_FAILED_VERIFIES
+            ):
+                self._fail(task_id, f"الأداة «{name}» مش متاحة: {result.error or 'سبب غير معروف'}")
             return result
         if self._attempts(task_id, name, args_hash) >= MAX_ATTEMPTS:
             self._fail(
