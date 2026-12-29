@@ -14,12 +14,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from .ai import AIError, active_provider, generate_reply, provider_chain
 from .auth import require_quota
 from .auth import router as auth_router
-from .db import get_engine, init_db
+from .db import get_engine, get_session, init_db
+from sqlalchemy.orm import Session as OrmSession
 from .config import settings
+from . import conversations
 from .files import router as files_router
 from .images import router as images_router
 from .search import router as search_router
 from .tasks_api import router as tasks_router
+from .conversations import router as conversations_router
 from .video import router as video_router
 from .voice import NoSpeechError, VoiceError, synthesize, transcribe, tts_available
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
@@ -94,6 +97,7 @@ app.include_router(auth_router)
 
 # Tasks: start a task, watch it, answer its approvals.
 app.include_router(tasks_router)
+app.include_router(conversations_router)
 
 GREETING = "أهلًا بك في MH AI Assistant ✨"
 
@@ -225,11 +229,20 @@ def index():
 class ChatIn(BaseModel):
     message: str
     history: list[dict[str, str]] | None = None
+    conversation_id: str | None = None
 
 
 @app.post("/api/chat")
-async def chat(payload: ChatIn, _user=Depends(require_quota("chat"))):
-    """Chat endpoint used by the app (and by local tests). No Meta needed."""
+async def chat(
+    payload: ChatIn,
+    user=Depends(require_quota("chat")),
+    db: OrmSession = Depends(get_session),
+):
+    """One chat turn, stored in its conversation.
+
+    The context comes from this conversation's own messages only: a new thread
+    never sees another thread's words.
+    """
     text = payload.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail="اكتب رسالتك الأول.")
@@ -238,17 +251,29 @@ async def chat(payload: ChatIn, _user=Depends(require_quota("chat"))):
             status_code=400,
             detail="الرسالة طويلة أوي. قسّمها على رسالتين وأنا أرد عليهم.",
         )
-    history = [
-        {"role": m["role"], "content": m["content"]}
-        for m in (payload.history or [])
-        if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
-    ][-10:]
+    conversation = None
+    if payload.conversation_id:
+        conversation = conversations.owned(db, payload.conversation_id, user.id)
+    history = conversations.context(db, conversation.id) if conversation else []
+    if not history:
+        # A thread with no messages yet (or an older client): the browser may
+        # still hand over its own tail for this one turn.
+        history = _clean_history(payload.history)
+    if conversation is None:
+        conversation = conversations.create(db, user.id, conversations.make_title(text))
+    conversations.add_message(db, conversation.id, "user", text)
     try:
         reply, provider = await generate_reply(text, history)
     except AIError as exc:
         log.error("AI reply failed: %s", exc)
         raise HTTPException(status_code=502, detail="AI provider unavailable") from exc
-    return {"provider": provider, "reply": reply}
+    conversations.add_message(db, conversation.id, "assistant", reply, provider=provider)
+    return {
+        "provider": provider,
+        "reply": reply,
+        "conversation_id": conversation.id,
+        "title": conversation.title or conversations.make_title(text),
+    }
 
 
 def _clean_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:

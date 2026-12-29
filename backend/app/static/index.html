@@ -140,6 +140,42 @@
   }
   #send:disabled{opacity:.4;cursor:default}
 
+  /* ---------- conversations drawer ---------- */
+  #sidebar{position:fixed;inset:0;z-index:50}
+  #sidebar[hidden]{display:none}
+  #sidebar .scrim{position:absolute;inset:0;background:rgba(0,0,0,.62)}
+  #sidebar .drawer{
+    position:relative;height:100%;width:min(330px,88vw);display:flex;flex-direction:column;gap:8px;
+    background:var(--card);border-inline-end:1px solid var(--line);
+    padding:12px 10px calc(12px + env(safe-area-inset-bottom));
+    animation:slideIn .18s ease-out;
+  }
+  @keyframes slideIn{from{transform:translateX(-16px);opacity:.5}to{transform:none;opacity:1}}
+  #sidebar h3{margin:2px 4px 6px;font-size:14px;color:var(--ivory);font-weight:600}
+  #sidebar .newbtn{
+    min-height:44px;border-radius:12px;border:1px solid #4a4326;cursor:pointer;font-family:inherit;
+    background:linear-gradient(160deg,var(--gold2),var(--gold));color:#15130D;font-size:13.5px;font-weight:600;
+  }
+  #sidebar .clist{flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;margin-top:4px}
+  #sidebar .crow{
+    display:flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:12px;
+    background:var(--card2);padding:6px 6px 6px 10px;
+  }
+  #sidebar .crow.on{border-color:#4a4326;background:#1d1e24}
+  #sidebar .crow .t{flex:1;min-width:0;background:none;border:0;text-align:start;cursor:pointer;padding:6px 0;font-family:inherit}
+  #sidebar .crow .ttl{display:block;font-size:13px;color:var(--ivory);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #sidebar .crow .sub{display:block;font-size:11px;color:#8a8b94;margin-top:3px}
+  #sidebar .crow .menu{
+    min-height:40px;min-width:40px;border-radius:10px;border:1px solid transparent;background:transparent;
+    color:#8a8b94;font-size:17px;cursor:pointer;font-family:inherit;
+  }
+  #sidebar .crow .menu:active{background:#26272f}
+  #sidebar .empty{font-size:12.5px;color:#6a6b74;padding:10px 4px}
+  #sidebar .side-close{
+    min-height:44px;border-radius:12px;border:1px solid var(--line);background:transparent;
+    color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer;
+  }
+
   /* ---------- tasks ---------- */
   .taskcard{display:flex;flex-direction:column;gap:8px;min-width:230px;max-width:min(92vw,420px)}
   .taskcard .tgoal{font-size:13.5px;color:var(--ivory);line-height:1.6}
@@ -223,6 +259,11 @@
     <span><i class="dot" id="dot"></i><span id="stat">متصل</span></span>
   </div>
   <div class="hdr-actions">
+    <button id="btnConvs" class="hbtn" type="button" aria-label="المحادثات" title="المحادثات">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5 8.8 8.8 0 0 1-3.9-.9L3 21l1.9-5.4A8.4 8.4 0 0 1 12.5 3 8.4 8.4 0 0 1 21 11.5z"/>
+      </svg>
+    </button>
     <button id="spk" class="hbtn" type="button" aria-label="تشغيل الصوت" title="الصوت">
       <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M11 5L6 9H3v6h3l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.5 6a9 9 0 0 1 0 12"/>
@@ -238,6 +279,16 @@
     <button id="newChat" class="hbtn" type="button" aria-label="محادثة جديدة" title="محادثة جديدة">✚</button>
   </div>
 </header>
+
+<div id="sidebar" hidden role="dialog" aria-modal="true" aria-label="المحادثات">
+  <div class="scrim" id="sideScrim"></div>
+  <div class="drawer">
+    <h3>المحادثات</h3>
+    <button class="newbtn" id="sideNew" type="button">محادثة جديدة</button>
+    <div class="clist" id="convList"><div class="empty">لسه مفيش محادثات.</div></div>
+    <button class="side-close" id="sideClose" type="button">اقفل</button>
+  </div>
+</div>
 
 <main id="chat" aria-live="polite" aria-label="المحادثة"></main>
 <button id="toBottom" class="to-bottom" type="button" hidden aria-label="روح لآخر رسالة">↓</button>
@@ -306,9 +357,16 @@ const dot     = document.getElementById('dot');
 const stat    = document.getElementById('stat');
 const toBottom= document.getElementById('toBottom');
 const newChat = document.getElementById('newChat');
+const btnConvs = document.getElementById('btnConvs');
+const sidebar  = document.getElementById('sidebar');
+const convList = document.getElementById('convList');
+const sideClose= document.getElementById('sideClose');
+const sideScrim= document.getElementById('sideScrim');
+const sideNew  = document.getElementById('sideNew');
 
 const KEY = 'mh_ai_history_v1';
-let history = [];
+let history = [];          /* this conversation's tail, for the voice turn */
+let convId = null;         /* the open conversation on the server */
 let busy = false;
 
 /* ---------- helpers ---------- */
@@ -556,7 +614,6 @@ async function ask(text, opts){
   if (!retry){
     addBubble(text, 'me');
     history.push({ role:'user', content:text });
-    save();
   }
   hideWelcome();
   setBusy(true);
@@ -569,15 +626,20 @@ async function ask(text, opts){
   try {
     const prior = retry ? history.filter(m => !(m.role === 'user' && m.content === text)).slice(-10)
                         : history.slice(0, -1).slice(-10);
-    const { ok, status, data } = await postJSON('/api/chat', { message: text, history: prior }, 45000);
+    /* The server owns the thread: it stores this turn and answers from this
+       conversation's own messages, so the browser no longer sends a context. */
+    const body = { message: text, conversation_id: convId };
+    if (!convId) body.history = prior;
+    const { ok, status, data } = await postJSON('/api/chat', body, 45000);
     clearTimeout(slow);
     hideTyping();
     if (!ok) throw { status, detail: data && data.detail };
     const reply = ((data && data.reply) || '').trim();
     if (!reply) throw { status: 502, detail: null };
+    if (data.conversation_id) convId = data.conversation_id;
     addBubble(fmt(reply), 'bot', { html:true, raw: reply });
     history.push({ role:'assistant', content: reply });
-    save();
+    loadConversations();
     setOnline(true);
   } catch (err) {
     clearTimeout(slow);
@@ -1011,15 +1073,7 @@ srchBtn.addEventListener('click', () => {
   runSearch(text);
 });
 
-newChat.addEventListener('click', () => {
-  if (busy) return;
-  history = [];
-  save();
-  chat.innerHTML = '';
-  showWelcome();
-  input.value = ''; input.style.height = 'auto';
-  input.focus();
-});
+newChat.addEventListener('click', () => { startNewChat(); });
 
 chat.addEventListener('scroll', () => {
   toBottom.hidden = nearBottom();
@@ -1206,14 +1260,14 @@ async function runTask(goal){
   addBubble(goal, 'me');
   const card = taskCard(goal);
   try {
-    const { ok, data } = await postJSON('/api/tasks', { goal }, 30000);
+    const { ok, data } = await postJSON('/api/tasks', { goal, conversation_id: convId }, 30000);
     if (!ok) throw { detail: data && data.detail };
+    if (data.conversation_id) convId = data.conversation_id;
     card.row.dataset.task = data.task_id;
     card.row._card = card;
     renderTask(card, { status:'planning', steps: [], task_id: data.task_id });
-    history.push({ role:'task', task_id: data.task_id, goal });
-    save();
     followTask(data.task_id, card);
+    loadConversations();
   } catch(err){
     card.st.className = 'tstat bad';
     card.st.textContent = (err && err.detail) || 'مش قادر أشغّل المهمة دلوقتي.';
@@ -1296,30 +1350,182 @@ panelClose.addEventListener('click', closePanel);
 panel.addEventListener('click', e => { if (e.target === panel) closePanel(); });
 
 /* ---------- boot ---------- */
-function restore(){
-  try { history = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e){ history = []; }
-  if (!Array.isArray(history)) history = [];
-  /* A task entry has a goal and an id, not a content string: keep it, or the
-     card it draws is lost on every reload. */
-  history = history.filter(m => m && (typeof m.content === 'string' || (m.role === 'task' && m.task_id)));
-  if (!history.length){ showWelcome(); return; }
-  history.forEach(m => {
-    if (m.role === 'user'){ addBubble(m.content, 'me'); return; }
-    if (m.role === 'task' && m.task_id){
-      /* A task card is not text: bring it back and keep watching it, so a reload
-         no longer wipes the task out of the conversation. */
-      const card = taskCard(m.goal || 'مهمة');
-      card.row.dataset.task = m.task_id;
-      card.row._card = card;
-      renderTask(card, { status:'planning', steps: [], task_id: m.task_id });
-      followTask(m.task_id, card);
-      return;
+/* ---------- conversations: the drawer, the thread, the new chat ---------- */
+function timeAgo(ms){
+  const diff = Date.now() - (ms || 0);
+  const mins = Math.round(diff / 60000);
+  if (mins < 1) return 'دلوقتي';
+  if (mins < 60) return 'من ' + mins + ' دقيقة';
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return 'من ' + hours + ' ساعة';
+  const days = Math.round(hours / 24);
+  if (days < 30) return 'من ' + days + ' يوم';
+  return new Date(ms).toLocaleDateString('ar-EG', { day:'numeric', month:'short' });
+}
+
+function openSide(){ sidebar.hidden = false; loadConversations(); }
+function closeSide(){ sidebar.hidden = true; }
+
+function renderConvList(list){
+  convList.innerHTML = '';
+  if (!list.length){
+    const e = document.createElement('div'); e.className = 'empty';
+    e.textContent = 'لسه مفيش محادثات. ابدأ واحدة جديدة.';
+    convList.appendChild(e);
+    return;
+  }
+  list.forEach(c => {
+    const row = document.createElement('div');
+    row.className = 'crow' + (c.id === convId ? ' on' : '');
+
+    const open = document.createElement('button');
+    open.type = 'button'; open.className = 't';
+    const ttl = document.createElement('span'); ttl.className = 'ttl'; ttl.textContent = c.title;
+    const sub = document.createElement('span'); sub.className = 'sub'; sub.textContent = timeAgo(c.updated_at);
+    open.append(ttl, sub);
+    open.onclick = () => openConversation(c.id);
+
+    const menu = document.createElement('button');
+    menu.type = 'button'; menu.className = 'menu'; menu.textContent = '⋯';
+    menu.setAttribute('aria-label', 'خيارات المحادثة');
+    menu.onclick = () => conversationMenu(c);
+
+    row.append(open, menu);
+    convList.appendChild(row);
+  });
+}
+
+async function loadConversations(){
+  try {
+    const res = await apiFetch('/api/conversations');
+    if (!res.ok) return;
+    const data = await res.json();
+    renderConvList(data.conversations || []);
+  } catch(e){}
+}
+
+function conversationMenu(c){
+  const pick = prompt('اسم المحادثة الجديد (سيب الخانة فاضية لو عايز تأرشفها):', c.title);
+  if (pick === null) return;
+  const title = pick.trim();
+  if (!title){ archiveConversation(c); return; }
+  renameConversation(c, title);
+}
+
+async function renameConversation(c, title){
+  let out = { ok:false };
+  try { out = await postJSON('/api/conversations/' + c.id, { title }, 20000); } catch(e){}
+  if (!out.ok){
+    addError((out.data && out.data.detail) || 'مش قادر أغيّر الاسم دلوقتي.');
+    return;
+  }
+  await loadConversations();
+}
+
+async function archiveConversation(c){
+  const sure = confirm('تأرشف المحادثة «' + c.title + '»؟ هتختفي من الشريط وتفضل محفوظة.');
+  if (!sure) return;
+  let out = { ok:false };
+  try { out = await postJSON('/api/conversations/' + c.id, { archived: true }, 20000); } catch(e){}
+  if (!out.ok){
+    addError((out.data && out.data.detail) || 'مش قادر أأرشف المحادثة دلوقتي.');
+    return;
+  }
+  if (c.id === convId) startNewChat();
+  await loadConversations();
+}
+
+function clearChat(){
+  chat.innerHTML = '';
+  hideTyping();
+}
+
+function startNewChat(){
+  if (busy) return;
+  convId = null;
+  history = [];
+  clearChat();
+  showWelcome();
+  input.value = ''; input.style.height = 'auto';
+  closeSide();
+  loadConversations();
+  input.focus();
+}
+
+async function openConversation(id){
+  if (busy || id === convId) { closeSide(); return; }
+  let res;
+  try { res = await apiFetch('/api/conversations/' + id); } catch(e){ return; }
+  if (!res.ok){ addError('مش قادر أفتح المحادثة دي.'); return; }
+  const data = await res.json();
+  convId = data.id;
+  history = [];
+  clearChat();
+  hideWelcome();
+  (data.messages || []).forEach(m => {
+    if (m.role === 'user'){
+      addBubble(m.content, 'me');
+      history.push({ role:'user', content: m.content });
+    } else if (m.role === 'assistant'){
+      addBubble(fmt(m.content), 'bot', { html:true, raw: m.content });
+      history.push({ role:'assistant', content: m.content });
+    } else if (m.role === 'task'){
+      const card = taskCard(m.content || 'مهمة');
+      const taskId = (m.meta && m.meta.task_id) || null;
+      if (taskId){
+        card.row.dataset.task = taskId;
+        card.row._card = card;
+        renderTask(card, { status:'planning', steps: [], task_id: taskId });
+        followTask(taskId, card);
+      }
     }
-    addBubble(fmt(m.content), 'bot', { html:true, raw: m.content });
   });
   scrollDown(true);
+  closeSide();
+  loadConversations();
 }
-restore();
+
+btnConvs.addEventListener('click', openSide);
+sideClose.addEventListener('click', closeSide);
+sideScrim.addEventListener('click', closeSide);
+sideNew.addEventListener('click', () => { startNewChat(); });
+
+/* ---------- boot: the server holds the threads now ---------- */
+async function boot(){
+  let legacy = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
+    if (Array.isArray(raw)){
+      legacy = raw.filter(m => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'));
+    }
+  } catch(e){ legacy = []; }
+
+  let list = [];
+  try {
+    const res = await apiFetch('/api/conversations');
+    if (res.ok) list = (await res.json()).conversations || [];
+  } catch(e){}
+
+  if (!list.length && legacy.length){
+    /* One-time: the thread that lived in this browser becomes a real
+       conversation on the server, so nothing the user wrote is lost. */
+    let moved = { ok:false };
+    try { moved = await postJSON('/api/conversations/import', { messages: legacy }, 20000); } catch(e){}
+    if (moved.ok){
+      try { localStorage.removeItem(KEY); } catch(e){}
+      const res = await apiFetch('/api/conversations');
+      if (res.ok) list = (await res.json()).conversations || [];
+    }
+  }
+
+  if (list.length){
+    await openConversation(list[0].id);
+  } else {
+    showWelcome();
+    loadConversations();
+  }
+}
+boot();
 
 fetch('/health', { cache:'no-store' })
   .then(r => r.json())

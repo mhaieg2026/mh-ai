@@ -30,7 +30,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
-from . import ai, auth, approvals
+from . import ai, auth, approvals, conversations
 from .agent import FINAL_STATUSES, AgentLoop
 from .auth import QuotaExceeded, get_current_user
 from .config import settings
@@ -197,6 +197,7 @@ def _snapshot(task_id: str, user_id: str) -> dict[str, Any]:
 
 class TaskIn(BaseModel):
     goal: str
+    conversation_id: str | None = None
 
 
 @router.post("/tasks", status_code=202)
@@ -223,15 +224,30 @@ def create_task(
             status_code=503 if busy else 429, detail=str(exc)
         ) from exc
 
+    conversation_id = None
+    if payload.conversation_id:
+        # The task belongs to the thread it was asked in, so the card comes back
+        # with that conversation after a reload.
+        try:
+            conversations.owned(db, payload.conversation_id, user.id)
+            conversation_id = payload.conversation_id
+        except HTTPException:
+            conversation_id = None
+
     loop = _loop(user.id)
     db = _session()
     try:
-        task = loop.create_task(db, user_id=user.id, goal=goal)
+        task = loop.create_task(db, user_id=user.id, goal=goal, conversation_id=conversation_id)
+        if conversation_id:
+            conversations.add_message(
+                db, conversation_id, "task", goal, meta={"task_id": task.id}
+            )
     finally:
         db.close()      # an open session here would keep a write transaction alive
     _submit(_run_task, user.id, task.id)
     return {
         "task_id": task.id,
+        "conversation_id": conversation_id,
         "status": task.status,
         "stream": f"/api/tasks/{task.id}/events?token=<device-token>",
     }
