@@ -31,6 +31,7 @@ from .artifacts import public as artifact_public, save as save_artifact
 from .artifacts import router as artifacts_router
 from . import worker as task_worker
 from .files import router as files_router
+from .transcripts import router as transcripts_router
 from .images import router as images_router
 from .search import router as search_router
 from .tasks_api import router as tasks_router
@@ -116,6 +117,9 @@ app.include_router(search_router)
 
 # Files: read a PDF/Word/picture, summarise it, translate it.
 app.include_router(files_router)
+# A recording uploaded from the app: transcript, summary and key points, kept
+# in the conversation as an artifact.
+app.include_router(transcripts_router)
 # Every file the chat makes (picture, voice, video): kept with the conversation
 # and downloadable from /api/artifacts/{id}/file.
 app.include_router(artifacts_router)
