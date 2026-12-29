@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -5,7 +6,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
@@ -19,7 +20,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from .ai import AIError, active_provider, generate_reply, provider_chain, stream_reply
-from .auth import require_quota
+from .auth import QuotaExceeded, require_quota, spend_quota_for, user_for_token
 from .auth import router as auth_router
 from .db import get_engine, get_session, init_db
 from sqlalchemy.orm import Session as OrmSession
@@ -292,15 +293,98 @@ async def chat(
 class ChatStreamIn(BaseModel):
     message: str
     conversation_id: str | None = None
+    # The browser sends its own tail so the model can start before the database
+    # has answered anything. The server still owns the stored thread: this only
+    # decides what the model reads.
+    history: list[dict[str, str]] | None = None
+
+
+class _TurnRefused(Exception):
+    """A turn the server will not run: no session, no quota, no such thread."""
+
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        self.detail = detail
+        super().__init__(detail)
+
+
+def _sse(payload: dict) -> str:
+    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
+def _authenticate(token: str) -> str:
+    """The user id behind a bearer token, or _TurnRefused. One small query."""
+    db = OrmSession(get_engine())
+    try:
+        user = user_for_token(db, token)
+        if user is None:
+            raise _TurnRefused(401, "الجلسة مش صالحة. سجّل الدخول تاني.")
+        if (user.status or "active") != "active":
+            raise _TurnRefused(403, "الحساب ده موقوف دلوقتي. كلم الإدارة.")
+        return user.id
+    finally:
+        db.close()
+
+
+def _begin_turn(
+    user_id: str, text: str, conversation_id: str | None, need_history: bool = True
+) -> dict:
+    """Quota, the conversation, and the user's message. Runs beside the model.
+
+    Every statement here is a round trip to a database that answers in hundreds
+    of milliseconds, so none of it is allowed to hold up the first token.
+    """
+    db = OrmSession(get_engine())
+    try:
+        try:
+            spend_quota_for(db, user_id, "chat")
+        except QuotaExceeded as exc:
+            busy = "مشغولة" in str(exc)
+            raise _TurnRefused(503 if busy else 429, str(exc)) from exc
+        conversation = None
+        if conversation_id:
+            try:
+                conversation = conversations.owned(db, conversation_id, user_id)
+            except HTTPException as exc:
+                raise _TurnRefused(exc.status_code, str(exc.detail)) from exc
+        # When the browser sent its own tail there is nothing to read back.
+        history = (
+            conversations.context(db, conversation.id)
+            if conversation is not None and need_history
+            else []
+        )
+        if conversation is None:
+            conversation = conversations.create(db, user_id, conversations.make_title(text))
+        conversations.add_message(db, conversation.id, "user", text)
+        return {
+            "conversation_id": conversation.id,
+            "title": conversation.title or conversations.make_title(text),
+            "history": history,
+        }
+    finally:
+        db.close()
+
+
+def _store_reply(conversation_id: str, reply: str) -> None:
+    """Save the finished answer in its thread. A failure here must not lose it."""
+    db = OrmSession(get_engine())
+    try:
+        conversations.add_message(
+            db, conversation_id, "assistant", reply, provider=active_provider()
+        )
+    except Exception:
+        log.exception("could not store the streamed reply")
+    finally:
+        db.close()
 
 
 @app.post("/api/chat/stream")
-async def chat_stream(payload: ChatStreamIn, user=Depends(require_quota("chat"))):
+async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(default=None)):
     """The same turn as /api/chat, written out as it is produced.
 
-    Each event carries a piece of the reply; the last one carries the
-    conversation it was stored in. A failure mid-stream ends with an error event
-    instead of a broken connection.
+    The stream opens before any work happens, the session is checked in one
+    small query, and from then on the model and the bookkeeping run at the same
+    time: the first word no longer waits for the conversation to be written.
     """
     text = (payload.message or "").strip()
     if not text:
@@ -309,46 +393,82 @@ async def chat_stream(payload: ChatStreamIn, user=Depends(require_quota("chat"))
         raise HTTPException(
             status_code=400, detail="الرسالة طويلة أوي. قسّمها على رسالتين وأنا أرد عليهم."
         )
-
-    from sqlalchemy.orm import Session as OrmSession
-
-    db = OrmSession(get_engine())
-    try:
-        conversation = None
-        if payload.conversation_id:
-            conversation = conversations.owned(db, payload.conversation_id, user.id)
-        history = conversations.context(db, conversation.id) if conversation else []
-        if conversation is None:
-            conversation = conversations.create(db, user.id, conversations.make_title(text))
-        conversations.add_message(db, conversation.id, "user", text)
-        conv_id = conversation.id
-        title = conversation.title or conversations.make_title(text)
-    finally:
-        db.close()
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="الجلسة مش صالحة. سجّل الدخول تاني.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    browser_history = _clean_history(payload.history)
 
     async def events():
+        # The first byte leaves now: the browser paints its typing row on it, and
+        # no proxy can sit on a response that has already started.
+        yield ": open\n\n"
+        try:
+            user_id = await asyncio.to_thread(_authenticate, token)
+        except _TurnRefused as exc:
+            yield _sse({"error": exc.detail, "status": exc.status})
+            return
+        except Exception:
+            log.exception("chat stream: session check failed")
+            yield _sse({"error": "مش قادر أقرا الجلسة دلوقتي. جرّب تاني.", "status": 503})
+            return
+
+        turn_task = asyncio.create_task(
+            asyncio.to_thread(
+                _begin_turn,
+                user_id,
+                text,
+                payload.conversation_id,
+                not browser_history,
+            )
+        )
+        turn: dict | None = None
         pieces: list[str] = []
         try:
-            async for piece in stream_reply(text, history):
+            if browser_history or not payload.conversation_id:
+                # A new thread has no history to wait for, and a thread the
+                # browser already has in memory does not need the server's copy:
+                # either way the model starts now, beside the bookkeeping.
+                source = stream_reply(text, browser_history)
+            else:
+                turn = await turn_task
+                source = stream_reply(text, turn["history"])
+            async for piece in source:
+                if turn is None and turn_task.done():
+                    if turn_task.exception() is not None:
+                        break  # the ceiling was reached: stop before spending more
                 pieces.append(piece)
-                yield "data: " + json.dumps({"delta": piece}, ensure_ascii=False) + "\n\n"
+                yield _sse({"delta": piece})
+        except _TurnRefused as exc:
+            yield _sse({"error": exc.detail, "status": exc.status})
+            return
         except Exception as exc:
             log.error("chat stream failed: %s", exc)
-            yield "data: " + json.dumps(
-                {"error": "الموديل مشغول دلوقتي. جرّب تاني."}, ensure_ascii=False
-            ) + "\n\n"
+            yield _sse({"error": "الموديل مشغول دلوقتي. جرّب تاني."})
+            return
+
+        if turn is None:
+            try:
+                turn = await turn_task
+            except _TurnRefused as exc:
+                yield _sse({"error": exc.detail, "status": exc.status})
+                return
+            except Exception:
+                log.exception("chat stream: could not record the turn")
+                yield _sse({"error": "مش قادر أحفظ الرسالة دلوقتي. جرّب تاني."})
+                return
+
         reply = "".join(pieces).strip()
         if reply:
-            store = OrmSession(get_engine())
-            try:
-                conversations.add_message(store, conv_id, "assistant", reply, provider="gemini")
-            except Exception:
-                log.exception("could not store the streamed reply")
-            finally:
-                store.close()
-        yield "data: " + json.dumps(
-            {"done": True, "conversation_id": conv_id, "title": title}, ensure_ascii=False
-        ) + "\n\n"
+            await asyncio.to_thread(_store_reply, turn["conversation_id"], reply)
+        yield _sse(
+            {"done": True, "conversation_id": turn["conversation_id"], "title": turn["title"]}
+        )
 
     return StreamingResponse(
         events(),

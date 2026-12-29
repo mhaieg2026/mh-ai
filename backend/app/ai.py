@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import settings
-from .prompts import SYSTEM_PROMPT
+from .prompts import SYSTEM_PROMPT, lean_or_full
 
 log = logging.getLogger("mh_ai.ai")
 
@@ -58,11 +58,88 @@ def now_block() -> str:
 
 
 def system_prompt_now(extra: str | None = None, base: str | None = None) -> str:
-    """The system prompt: a base (default SYSTEM_PROMPT), the live clock, extras."""
-    parts = [base or SYSTEM_PROMPT, now_block()]
+    """The system prompt: a base, the live clock, extras.
+
+    The base is the lean prompt unless SYSTEM_PROMPT=full is set: it is sent with
+    every turn, so it stays as short as the language rules allow.
+    """
+    parts = [base or lean_or_full(settings.system_prompt), now_block()]
     if extra and extra.strip():
         parts.append("## تعليمات إضافية للمحادثة دي\n" + extra.strip())
     return "\n\n".join(parts)
+
+
+# One connection pool for the whole process: a fresh TLS handshake to the
+# provider costs a few hundred milliseconds, and the first token waits for it.
+_client: httpx.AsyncClient | None = None
+
+
+def _http() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(
+            timeout=settings.ai_timeout_seconds,
+            limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=120.0),
+        )
+    return _client
+
+
+# Long pasted text in a thread is worth remembering, but not in full: the model
+# only needs the gist of an old message, and every token is prefilled again on
+# each turn.
+MAX_CONTEXT_CHARS = 6000
+MAX_MESSAGE_CHARS = 1500
+
+
+def trim_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:
+    """The newest messages that fit, each cut to a sane length."""
+    kept: list[dict[str, str]] = []
+    budget = MAX_CONTEXT_CHARS
+    for message in reversed(history or []):
+        content = str(message.get("content") or "")[:MAX_MESSAGE_CHARS]
+        if not content:
+            continue
+        if len(content) > budget:
+            content = content[:budget]
+        kept.append({"role": message.get("role") or "user", "content": content})
+        budget -= len(content)
+        if budget <= 0:
+            break
+    return list(reversed(kept))
+
+
+def _contents(text: str, history: list[dict[str, str]] | None) -> list[dict]:
+    contents = [
+        {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+        for m in trim_history(history)
+    ]
+    contents.append({"role": "user", "parts": [{"text": text}]})
+    return contents
+
+
+def _messages(text: str, history: list[dict[str, str]] | None, system: str) -> list[dict]:
+    messages = [{"role": "system", "content": system}]
+    messages += [{"role": m["role"], "content": m["content"]} for m in trim_history(history)]
+    messages.append({"role": "user", "content": text})
+    return messages
+
+
+def _gemini_body(model: str, text: str, history, extra, system) -> dict:
+    body = {
+        "system_instruction": {"parts": [{"text": system_prompt_now(extra, system)}]},
+        "contents": _contents(text, history),
+        "generationConfig": {
+            "temperature": 0.7,
+            "maxOutputTokens": settings.max_output_tokens,
+        },
+    }
+    # Thinking is billed in seconds before the first visible word. The flash
+    # models can turn it off; a model that refuses answers 400 and is retried
+    # without it (see _gemini_call / _gemini_stream).
+    name = model.lower()
+    if "flash" in name or "lite" in name:
+        body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+    return body
 
 
 
@@ -143,44 +220,39 @@ async def _gemini_call(
     key = _key_for(p)
     if not key:
         raise AIError("missing API key")
-    contents = [
-        {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
-        for m in (history or [])
-    ]
-    contents.append({"role": "user", "parts": [{"text": text}]})
-    body = {
-        "system_instruction": {"parts": [{"text": system_prompt_now(extra, system)}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 800},
-    }
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     errors: list[str] = []
-    async with httpx.AsyncClient(timeout=settings.ai_timeout_seconds) as client:
-        for model in _models_for(p):
-            url = f"{p.base_url}/models/{model}:generateContent"
+    client = _http()
+    for model in _models_for(p):
+        body = _gemini_body(model, text, history, extra, system)
+        url = f"{p.base_url}/models/{model}:generateContent"
+        try:
+            r = await client.post(url, headers=headers, json=body)
+        except Exception as exc:
+            errors.append(f"{model}: {exc}")
+            continue
+        if r.status_code == 400 and "thinkingConfig" in body["generationConfig"]:
+            # This model does not take a thinking budget: ask again without it.
+            body["generationConfig"].pop("thinkingConfig", None)
+            r = await client.post(url, headers=headers, json=body)
+        if r.status_code == 200:
+            data = r.json()
             try:
-                r = await client.post(url, headers=headers, json=body)
-            except Exception as exc:
-                errors.append(f"{model}: {exc}")
+                out = "".join(
+                    part.get("text", "")
+                    for part in data["candidates"][0]["content"]["parts"]
+                ).strip()
+            except (KeyError, IndexError):
+                errors.append(f"{model}: unexpected response {str(data)[:160]}")
                 continue
-            if r.status_code == 200:
-                data = r.json()
-                try:
-                    out = "".join(
-                        part.get("text", "")
-                        for part in data["candidates"][0]["content"]["parts"]
-                    ).strip()
-                except (KeyError, IndexError):
-                    errors.append(f"{model}: unexpected response {str(data)[:160]}")
-                    continue
-                if out:
-                    return out
-                errors.append(f"{model}: empty reply")
-                continue
-            if r.status_code in (401, 403):
-                raise AIError(f"auth rejected ({r.status_code}): {r.text[:200]}")
-            # 404 retired model / 429 quota / 503 high demand -> next model
-            errors.append(f"{model}: {r.status_code} {r.text[:120]}")
+            if out:
+                return out
+            errors.append(f"{model}: empty reply")
+            continue
+        if r.status_code in (401, 403):
+            raise AIError(f"auth rejected ({r.status_code}): {r.text[:200]}")
+        # 404 retired model / 429 quota / 503 high demand -> next model
+        errors.append(f"{model}: {r.status_code} {r.text[:120]}")
     raise AIError("every model failed -> " + " | ".join(errors))
 
 
@@ -194,35 +266,38 @@ async def _openai_call(
     key = _key_for(p)
     if not key:
         raise AIError(f"missing API key ({p.key_setting})")
-    messages = [{"role": "system", "content": system_prompt_now(extra, system)}]
-    messages += [{"role": m["role"], "content": m["content"]} for m in (history or [])]
-    messages.append({"role": "user", "content": text})
+    messages = _messages(text, history, system_prompt_now(extra, system))
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     errors: list[str] = []
-    async with httpx.AsyncClient(timeout=settings.ai_timeout_seconds) as client:
-        for model in _models_for(p):
+    client = _http()
+    for model in _models_for(p):
+        try:
+            r = await client.post(
+                f"{p.base_url}/chat/completions",
+                headers=headers,
+                json={
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.7,
+                    "max_tokens": settings.max_output_tokens,
+                },
+            )
+        except Exception as exc:
+            errors.append(f"{model}: {exc}")
+            continue
+        if r.status_code == 200:
             try:
-                r = await client.post(
-                    f"{p.base_url}/chat/completions",
-                    headers=headers,
-                    json={"model": model, "messages": messages, "temperature": 0.7, "max_tokens": 800},
-                )
-            except Exception as exc:
-                errors.append(f"{model}: {exc}")
+                out = (r.json()["choices"][0]["message"]["content"] or "").strip()
+            except (KeyError, IndexError):
+                errors.append(f"{model}: unexpected response {r.text[:160]}")
                 continue
-            if r.status_code == 200:
-                try:
-                    out = (r.json()["choices"][0]["message"]["content"] or "").strip()
-                except (KeyError, IndexError):
-                    errors.append(f"{model}: unexpected response {r.text[:160]}")
-                    continue
-                if out:
-                    return out
-                errors.append(f"{model}: empty reply")
-                continue
-            if r.status_code in (401, 403):
-                raise AIError(f"auth rejected ({r.status_code}): {r.text[:200]}")
-            errors.append(f"{model}: {r.status_code} {r.text[:120]}")
+            if out:
+                return out
+            errors.append(f"{model}: empty reply")
+            continue
+        if r.status_code in (401, 403):
+            raise AIError(f"auth rejected ({r.status_code}): {r.text[:200]}")
+        errors.append(f"{model}: {r.status_code} {r.text[:120]}")
     raise AIError("every model failed -> " + " | ".join(errors))
 
 
@@ -233,26 +308,24 @@ async def _pollinations_call(
     extra: str | None = None,
     system: str | None = None,
 ) -> str:
-    messages = [{"role": "system", "content": system_prompt_now(extra, system)}]
-    messages += [{"role": m["role"], "content": m["content"]} for m in (history or [])]
-    messages.append({"role": "user", "content": text})
+    messages = _messages(text, history, system_prompt_now(extra, system))
     payload = {"model": _models_for(p)[0], "messages": messages, "private": True}
-    async with httpx.AsyncClient(timeout=max(settings.ai_timeout_seconds, 90)) as client:
-        r = await client.post(p.base_url, json=payload)
-        if r.status_code == 402:
-            # Anonymous tier: one reply every 45s per network. Wait it out once.
-            wait = 45
-            try:
-                import re
+    client = _http()
+    r = await client.post(p.base_url, json=payload)
+    if r.status_code == 402:
+        # Anonymous tier: one reply every 45s per network. Wait it out once.
+        wait = 45
+        try:
+            import re
 
-                m = re.search(r"[Rr]etry after (\d+)", r.json()["error"]["message"])
-                if m:
-                    wait = min(int(m.group(1)) + 3, 60)
-            except Exception:
-                pass
-            log.info("pollinations free limit hit, retrying in %ss", wait)
-            await asyncio.sleep(wait)
-            r = await client.post(p.base_url, json=payload)
+            m = re.search(r"[Rr]etry after (\d+)", r.json()["error"]["message"])
+            if m:
+                wait = min(int(m.group(1)) + 3, 60)
+        except Exception:
+            pass
+        log.info("pollinations free limit hit, retrying in %ss", wait)
+        await asyncio.sleep(wait)
+        r = await client.post(p.base_url, json=payload)
     if r.status_code != 200:
         raise AIError(f"pollinations: {r.status_code} {r.text[:300]}")
     try:
@@ -443,29 +516,26 @@ async def _gemini_stream(
     key = _key_for(p)
     if not key:
         raise AIError("missing API key")
-    contents = [
-        {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
-        for m in (history or [])
-    ]
-    contents.append({"role": "user", "parts": [{"text": text}]})
-    body = {
-        "system_instruction": {"parts": [{"text": system_prompt_now(extra, system)}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 800},
-    }
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     errors: list[str] = []
-    async with httpx.AsyncClient(timeout=settings.ai_timeout_seconds) as client:
-        for model in _models_for(p):
-            url = f"{p.base_url}/models/{model}:streamGenerateContent?alt=sse"
+    client = _http()
+    for model in _models_for(p):
+        body = _gemini_body(model, text, history, extra, system)
+        url = f"{p.base_url}/models/{model}:streamGenerateContent?alt=sse"
+        for _attempt in (1, 2):
             try:
                 async with client.stream("POST", url, headers=headers, json=body) as res:
+                    if res.status_code == 400 and "thinkingConfig" in body["generationConfig"]:
+                        # This model does not take a thinking budget: ask again without it.
+                        await res.aread()
+                        body["generationConfig"].pop("thinkingConfig", None)
+                        continue
                     if res.status_code != 200:
                         await res.aread()
                         errors.append(f"{model}: {res.status_code}")
                         if res.status_code in (401, 403):
                             raise AIError(f"auth rejected ({res.status_code})")
-                        continue
+                        break
                     got = False
                     async for line in res.aiter_lines():
                         if not line.startswith("data:"):
@@ -489,7 +559,7 @@ async def _gemini_stream(
                 raise
             except Exception as exc:
                 errors.append(f"{model}: {exc}")
-                continue
+            break
     raise AIError("every model failed -> " + " | ".join(errors))
 
 

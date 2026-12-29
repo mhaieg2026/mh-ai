@@ -709,9 +709,9 @@ async function ask(text, opts){
     const prior = retry ? history.filter(m => !(m.role === 'user' && m.content === text)).slice(-10)
                         : history.slice(0, -1).slice(-10);
     /* The server owns the thread: it stores this turn and answers from this
-       conversation's own messages, so the browser no longer sends a context. */
-    const body = { message: text, conversation_id: convId };
-    if (!convId) body.history = prior;
+       conversation's own messages. The browser sends its own tail as well so the
+       model can start on the first byte instead of waiting for the database. */
+    const body = { message: text, conversation_id: convId, history: prior };
     hideTyping();
 
     /* The reply is written into the bubble as it arrives; if the stream cannot
@@ -730,7 +730,7 @@ async function ask(text, opts){
       if (final && final.conversation_id) convId = final.conversation_id;
     } catch(streamError){
       if (live){ live.row.remove(); live = null; }
-      if (streamError && streamError.detail) throw { status: 502, detail: streamError.detail };
+      if (streamError && streamError.detail) throw { status: streamError.status || 502, detail: streamError.detail };
     }
     clearTimeout(slow);
 
@@ -1680,7 +1680,7 @@ async function streamChat(text, body, onDelta){
       let ev;
       try { ev = JSON.parse(line.slice(5).trim()); } catch(e){ continue; }
       if (ev.delta) onDelta(ev.delta);
-      else if (ev.error) throw { detail: ev.error };
+      else if (ev.error) throw { status: ev.status, detail: ev.error };
       else if (ev.done) final = ev;
     }
   }

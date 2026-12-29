@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     ai_fallback_providers: str = "pollinations"  # comma separated, tried in order
     ai_model: str = ""                     # empty = the provider's default model
     ai_timeout_seconds: int = 45
+    # "lean" keeps the language rules that matter and drops the examples: the
+    # prompt is paid for on every single turn. "full" restores the long one.
+    system_prompt: str = "lean"
+    max_output_tokens: int = 800           # one answer, not a document
+    context_messages: int = 10             # how much of the thread the model sees
 
     gemini_api_key: str = ""
     groq_api_key: str = ""

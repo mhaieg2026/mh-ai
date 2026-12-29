@@ -98,6 +98,39 @@ def create_user_and_session(
     return user, token
 
 
+# Verifying a token costs two round trips to a database that is far away, and
+# it is the first thing every request waits for. A very short in-process cache
+# removes both on repeat requests: the token was verified seconds ago, so it is
+# checked against the database again only when the entry is older than
+# SESSION_CACHE_MS. A revoked session therefore stops working within that
+# window, which is why the window is short and logout clears it at once.
+SESSION_CACHE_MS = 30_000
+_SESSION_CACHE_MAX = 2000
+_USER_CACHE_FIELDS = (
+    "id", "status", "plan", "locale", "role", "email", "name",
+    "created_at", "updated_at", "password_hash", "last_login_at",
+)
+_session_cache: dict[str, tuple[dict, int]] = {}
+
+
+def _cached_user(values: dict) -> User:
+    """A detached User carrying the values the cache kept.
+
+    Routes only read it (and pass user.id to the quota), so it never has to be
+    attached to a session.
+    """
+    user = User()
+    for name, value in values.items():
+        setattr(user, name, value)
+    return user
+
+
+def forget_session(token: str) -> None:
+    """Drop one token from the cache (logout, or a session the caller revoked)."""
+    if token:
+        _session_cache.pop(hash_token(token), None)
+
+
 def user_for_token(db: OrmSession, token: str) -> User | None:
     """The live user behind a bearer token, or None.
 
@@ -107,8 +140,17 @@ def user_for_token(db: OrmSession, token: str) -> User | None:
     if not token:
         return None
     now = utc_ms()
+    key = hash_token(token)
+    hit = _session_cache.get(key)
+    if hit is not None:
+        values, expires_at = hit
+        if expires_at > now:
+            user = _cached_user(values)
+            return user if (user.status or "active") == "active" else None
+        _session_cache.pop(key, None)
+
     row = db.execute(
-        select(SessionRow).where(SessionRow.token_hash == hash_token(token))
+        select(SessionRow).where(SessionRow.token_hash == key)
     ).scalar_one_or_none()
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         return None
@@ -119,6 +161,13 @@ def user_for_token(db: OrmSession, token: str) -> User | None:
 
     if now - row.last_seen_at >= LAST_SEEN_GRANULARITY_MS:
         row.last_seen_at = now
+
+    if len(_session_cache) >= _SESSION_CACHE_MAX:
+        _session_cache.clear()
+    _session_cache[key] = (
+        {name: getattr(user, name, None) for name in _USER_CACHE_FIELDS},
+        min(row.expires_at, now + SESSION_CACHE_MS),
+    )
     return user
 
 
@@ -231,11 +280,36 @@ def touch_usage(db: OrmSession, user_id: str, kind: str, n: int = 1) -> int:
     return new
 
 
+def _counts(db: OrmSession, user_id: str, kind: str) -> tuple[int, int]:
+    """Today's count for this user and across everyone, in one round trip.
+
+    Two separate SELECTs cost two round trips to a database that answers in
+    hundreds of milliseconds, and this runs on every chat turn.
+    """
+    mine = (
+        select(UsageCounter.count)
+        .where(
+            UsageCounter.user_id == user_id,
+            UsageCounter.day == today(),
+            UsageCounter.kind == kind,
+        )
+        .scalar_subquery()
+    )
+    everyone = (
+        select(func.coalesce(func.sum(UsageCounter.count), 0))
+        .where(UsageCounter.day == today(), UsageCounter.kind == kind)
+        .scalar_subquery()
+    )
+    row = db.execute(select(func.coalesce(mine, 0), everyone)).one()
+    return int(row[0] or 0), int(row[1] or 0)
+
+
 def _consume(db: OrmSession, user_id: str, kind: str, limit: int) -> int | None:
     """Take one unit under the ceiling atomically, or None when it is reached."""
-    if quota_used(db, user_id, kind) >= limit:
+    used, _total = _counts(db, user_id, kind)
+    if used >= limit:
         return None
-    if not _row_exists(db, user_id, kind) and _insert(db, user_id, kind, 1):
+    if used == 0 and _insert(db, user_id, kind, 1):
         return 1
     return _bump(db, user_id, kind, 1, limit)
 
@@ -264,18 +338,32 @@ def spend_quota(db: OrmSession, user: User, kind: str) -> int:
     require_quota, and the agent loop's tool adapters reach it through a small
     injected spender, so there is exactly one set of ceilings.
     """
+    return spend_quota_for(db, user.id, kind)
+
+
+def spend_quota_for(db: OrmSession, user_id: str, kind: str) -> int:
+    """spend_quota by user id, for a caller that holds no User row.
+
+    The chat stream checks the ceiling in a worker thread while the model is
+    already answering, and all it has is the id.
+    """
     limit = FREE_LIMITS.get(kind, 0)
     if not limit:
         return 0
+    used, total = _counts(db, user_id, kind)
     global_limit = GLOBAL_LIMITS.get(kind, 0)
-    if global_limit and global_used(db, kind) >= global_limit:
+    if global_limit and total >= global_limit:
         raise QuotaExceeded("الخدمة مشغولة دلوقتي. جرّب بعد شوية.")
-    used = quota_used(db, user.id, kind)
     if used >= limit:
         raise QuotaExceeded(
             f"وصلت لحد {KIND_LABELS.get(kind, kind)} النهاردة. جرّب تاني بكرة."
         )
-    return touch_usage(db, user.id, kind)
+    if used == 0 and _insert(db, user_id, kind, 1):
+        return 1
+    new = _bump(db, user_id, kind, 1, limit)
+    if new is None:
+        raise RuntimeError("quota counter could not be written")
+    return new
 
 
 def require_quota(kind: str) -> Callable[..., User]:
@@ -362,4 +450,5 @@ def logout(
         ).scalar_one_or_none()
         if row is not None and row.revoked_at is None:
             row.revoked_at = utc_ms()
+        forget_session(token)
     return {"ok": True}
