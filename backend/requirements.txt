@@ -17,3 +17,4 @@ python-bidi
 # Browser notifications (Web Push). Pure Python plus `cryptography`; the app
 # imports it lazily, so a missing install only turns notifications off.
 pywebpush>=2.0,<3.0
+openpyxl>=3.1,<4.0
