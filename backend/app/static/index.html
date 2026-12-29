@@ -284,6 +284,79 @@
     padding:3px 10px;background:var(--card2);
   }
 
+  /* ---------- تصحيح الإجابات ---------- */
+  #gradeSheet{position:fixed;inset:0;z-index:46;background:rgba(0,0,0,.62);display:flex;align-items:flex-end;justify-content:center}
+  #gradeSheet[hidden]{display:none}
+  #gradeSheet .sheet{
+    width:min(560px,100%);max-height:88vh;overflow:auto;background:var(--card);
+    border:1px solid var(--line);border-radius:18px 18px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom));
+  }
+  #gradeSheet h3{margin:0 0 4px;font-size:15px;color:var(--ivory);font-weight:600}
+  #gradeSheet .sect{margin:4px 0 10px;font-size:12px;color:#8a8b94;line-height:1.6}
+  #gradeSheet label{display:block;font-size:12.5px;color:#a9aab3;margin:10px 0 4px}
+  #gradeSheet textarea,#gradeSheet input[type=text]{
+    width:100%;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px;
+    color:var(--ivory);font-family:inherit;font-size:13.5px;line-height:1.6;
+  }
+  #gradeSheet textarea{min-height:78px;resize:vertical}
+  #gradeSheet .pick{
+    display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:8px 12px;border-radius:12px;
+    border:1px dashed var(--line);background:transparent;color:#c6c3ba;font-family:inherit;font-size:13px;cursor:pointer;
+  }
+  #gradeSheet .pick b{color:var(--gold);font-weight:600;margin-inline-start:auto;font-size:11.5px}
+  #gradeSheet .grow{display:flex;gap:8px}
+  #gradeSheet .grow>*{flex:1 1 0;min-width:0}
+  #gradeSheet .gerr{margin-top:10px;font-size:12.5px;color:#f0d6d6;background:#2a1b1b;border:1px solid #4a2a2a;border-radius:10px;padding:8px 10px;line-height:1.5}
+  #gradeSheet .go{
+    min-height:46px;width:100%;margin-top:12px;border-radius:12px;border:1px solid #4a4326;background:#211f18;
+    color:var(--gold);font-family:inherit;font-size:14px;cursor:pointer;
+  }
+  #gradeSheet .go:disabled{opacity:.5;cursor:default}
+  #gradeSheet .close{
+    min-height:44px;width:100%;margin-top:8px;border-radius:12px;border:1px solid var(--line);
+    background:transparent;color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer;
+  }
+
+  /* ---------- كارت التصحيح في الشات ---------- */
+  .bubble.gradecard{display:flex;flex-direction:column;gap:10px;min-width:240px;max-width:92%}
+  .gradecard .ghead{font-size:12.5px;color:#a9aab3;line-height:1.5}
+  .gradecard .ghead b{color:var(--ivory);font-weight:600}
+  .gradecard .gscore{display:flex;align-items:baseline;gap:8px}
+  .gradecard .gnum{font-size:30px;font-weight:800;color:var(--gold);line-height:1}
+  .gradecard .gof{font-size:13px;color:#a9aab3}
+  .gradecard .gpct{
+    margin-inline-start:auto;font-size:12.5px;font-weight:700;border-radius:999px;padding:3px 10px;
+    border:1px solid #3a3527;color:var(--gold);background:#211f18;
+  }
+  .gradecard .gpct.good{border-color:#2c5c40;color:#a9e2c1;background:#18251d}
+  .gradecard .gpct.bad{border-color:#5c2c2c;color:#f0c9c9;background:#251818}
+  .gradecard .gcounts{display:flex;flex-wrap:wrap;gap:6px;font-size:11.5px;color:#a9aab3}
+  .gradecard .gcounts span{border:1px solid var(--line);border-radius:999px;padding:2px 9px;background:var(--card2)}
+  .gradecard .gcounts .ok{color:#a9e2c1;border-color:#2c5c40}
+  .gradecard .gcounts .mid{color:#e7d3a3;border-color:#4a4326}
+  .gradecard .gcounts .bad{color:#f0c9c9;border-color:#5c2c2c}
+  .gradecard .glist{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+  .gradecard .gitem{display:flex;flex-direction:column;gap:3px;font-size:13px;line-height:1.6}
+  .gradecard .gq{color:var(--ivory);font-weight:600;display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+  .gradecard .gq .tag{
+    display:inline-block;font-size:10.5px;font-weight:700;border-radius:6px;padding:1px 6px;margin-inline-end:5px;
+    border:1px solid var(--line);color:#a9aab3;vertical-align:middle;
+  }
+  .gradecard .gq .tag.mid{color:#e7d3a3;border-color:#4a4326}
+  .gradecard .gq .tag.bad{color:#f0c9c9;border-color:#5c2c2c}
+  .gradecard .gq .mk{margin-inline-start:auto;font-size:11px;color:#8a8b94;font-weight:400;white-space:nowrap}
+  .gradecard .grow2{font-size:12.5px;color:#b9b6ad}
+  .gradecard .grow2 i{color:#8a8b94;font-style:normal}
+  .gradecard .grow2.right{color:#cfe6d8}
+  .gradecard .gwhy{font-size:12.5px;color:#e7d3a3;line-height:1.55}
+  .gradecard .gnote{font-size:11.5px;color:#8a8b94;line-height:1.55;border-top:1px solid var(--line);padding-top:8px}
+  .gradecard .gnote.warn{color:#d8cfae}
+  .gradecard .gacts{display:flex;gap:8px}
+  .gradecard .gacts button{
+    flex:1;min-height:38px;border-radius:10px;border:1px solid var(--line);background:var(--card2);
+    color:var(--ivory);font-family:inherit;font-size:12.5px;cursor:pointer;
+  }
+
   /* ---------- tasks / approvals panel ---------- */
   #panel{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.62);display:flex;align-items:flex-end;justify-content:center}
   #panel[hidden]{display:none}
@@ -497,12 +570,43 @@
   </div>
 </div>
 
+<div id="gradeSheet" hidden role="dialog" aria-modal="true" aria-label="تصحيح الإجابات">
+  <div class="sheet">
+    <h3>تصحيح الإجابات</h3>
+    <div class="sect">ارفع صورة ورقة الإجابة، أو اكتب الإجابات. الدرجة والأخطاء وشرح كل غلطة بيظهروا في الشات.</div>
+    <label for="gAnswers">الإجابات (لو بتكتبها)</label>
+    <textarea id="gAnswers" dir="auto" placeholder="1) إجابة السؤال الأول…&#10;2) إجابة السؤال التاني…"></textarea>
+    <label>أو صورة ورقة الإجابة</label>
+    <button class="pick" id="gPick" type="button">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="M21 15l-5-5L5 21"/></svg>
+      <span id="gFileName">اختار صورة</span><b>JPG / PNG / PDF</b>
+    </button>
+    <input id="gFile" type="file" accept="image/*,.pdf,.txt,.docx" hidden>
+    <label for="gKey">مفتاح الإجابة أو الامتحان (اختياري — من غيره التصحيح على معرفة المنهج)</label>
+    <textarea id="gKey" dir="auto" placeholder="الإجابات النموذجية، أو سيبها فاضية وأنا أصحح من المنهج"></textarea>
+    <button class="pick" id="gPickKey" type="button">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+      <span id="gKeyName">ارفع مفتاح الإجابة</span><b>صورة أو PDF</b>
+    </button>
+    <input id="gKeyFile" type="file" accept="image/*,.pdf,.txt,.docx" hidden>
+    <label for="gSubject">المادة (اختياري)</label>
+    <input id="gSubject" type="text" dir="auto" placeholder="مثال: تاريخ — تالتة ثانوي">
+    <div class="gerr" id="gErr" hidden></div>
+    <button class="go" id="gGo" type="button">صحح الورقة</button>
+    <button class="close" id="gClose" type="button">اقفل</button>
+  </div>
+</div>
+
 <form id="f" autocomplete="off">
   <div class="pbar">
     <button id="btnPersona" class="pbtn" type="button" aria-haspopup="dialog" title="اختار شخصية المحادثة">
       <span class="g" id="pGlyph">MH</span>
       <span>الشخصية: <b id="pName">عادي</b></span>
       <span class="caret">▾</span>
+    </button>
+    <button id="btnGrade" class="pbtn" type="button" aria-haspopup="dialog" title="صحح ورقة إجابة بصورة أو بالإجابات المكتوبة">
+      <span class="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+      <span>صحح إجابة</span>
     </button>
   </div>
   <div class="cbox">
@@ -693,6 +797,8 @@ function setBusy(v){
   imgBtn.disabled = v;
   srchBtn.disabled = v;
   if (attachBtn) attachBtn.disabled = v;
+  const gb = document.getElementById('btnGrade');
+  if (gb) gb.disabled = v;
   /* the input stays usable so he can keep typing the next message */
   if (!v) input.focus();
 }
@@ -1253,7 +1359,8 @@ const attachBtn = document.getElementById('attach');
 const fileInput = document.getElementById('fileInput');
 const MAX_FILE_MB = 20;
 
-function addFileCard(name, onPick){
+function addFileCard(file, onPick){
+  const name = (file && file.name) || 'ملف';
   const stick = nearBottom();
   const { row, bubble } = makeRow('bot');
   bubble.classList.add('filecard');
@@ -1268,11 +1375,17 @@ function addFileCard(name, onPick){
   tr.type = 'button'; tr.textContent = 'ترجم للإنجليزي';
   const ch = document.createElement('button');
   ch.type = 'button'; ch.textContent = 'رسم بياني';
-  const lock = () => { sum.disabled = tr.disabled = ch.disabled = true; };
+  /* A picture of a paper is most likely an answer sheet: offer the mark. */
+  const isPic = !!(file && file.type && file.type.indexOf('image/') === 0);
+  const grade = document.createElement('button');
+  grade.type = 'button'; grade.textContent = 'صحح إجابة';
+  const lock = () => { sum.disabled = tr.disabled = ch.disabled = grade.disabled = true; };
   sum.onclick = () => { lock(); onPick('summarize'); };
   tr.onclick = () => { lock(); onPick('translate'); };
   ch.onclick = () => { lock(); onPick('chart'); };
+  grade.onclick = () => { lock(); gradePaper({ file: file }, 'صحح ورقة الإجابة: ' + name); };
   acts.appendChild(sum); acts.appendChild(tr); acts.appendChild(ch);
+  if (isPic) acts.appendChild(grade);
   bubble.appendChild(label); bubble.appendChild(acts);
   chat.appendChild(row);
   scrollDown(stick);
@@ -1341,7 +1454,7 @@ fileInput.addEventListener('change', () => {
   }
   addBubble('ملف: ' + String.fromCharCode(0x2066) + file.name + String.fromCharCode(0x2069), 'me');
   hideWelcome();
-  addFileCard(file.name, mode => sendFile(file, mode));
+  addFileCard(file, mode => sendFile(file, mode));
 });
 
 /* ---------- voice ---------- */
@@ -2391,6 +2504,200 @@ async function runSheet(){
 }
 
 sheetBtn.addEventListener('click', runSheet);
+
+
+/* ---------- تصحيح الإجابات: صورة ورقة أو إجابات مكتوبة ----------
+   السيرفر بيقرا الصورة بالرؤية المجانية، وبيصحح، وبيبعث تقرير جاهز:
+   الدرجة، الصح والغلط، وشرح كل غلطة. الشات بيعرضه زي ما هو. */
+const gradeBtnEl  = document.getElementById('btnGrade');
+const gradeSheetEl= document.getElementById('gradeSheet');
+const gAnswersEl  = document.getElementById('gAnswers');
+const gKeyEl      = document.getElementById('gKey');
+const gFileEl     = document.getElementById('gFile');
+const gKeyFileEl  = document.getElementById('gKeyFile');
+const gSubjectEl  = document.getElementById('gSubject');
+const gErrEl      = document.getElementById('gErr');
+const gFileNameEl = document.getElementById('gFileName');
+const gKeyNameEl  = document.getElementById('gKeyName');
+
+function gErrShow(text){
+  if (!text){ gErrEl.hidden = true; gErrEl.textContent = ''; return; }
+  gErrEl.textContent = text; gErrEl.hidden = false;
+}
+
+function resetGradeSheet(){
+  gAnswersEl.value = ''; gKeyEl.value = ''; gSubjectEl.value = '';
+  gFileEl.value = ''; gKeyFileEl.value = '';
+  gFileNameEl.textContent = 'اختار صورة';
+  gKeyNameEl.textContent = 'ارفع مفتاح الإجابة';
+  gErrShow('');
+}
+
+function openGradeSheet(){
+  if (busy) return;
+  resetGradeSheet();
+  gradeSheetEl.hidden = false;
+  setTimeout(() => gAnswersEl.focus(), 60);
+}
+
+/* التقرير كارت: الدرجة فوق، وبعدها الغلطات بس — عشان المعلم يشوف الورقة في نظرة. */
+function addGradeCard(report, text){
+  const stick = nearBottom();
+  const { row, bubble } = makeRow('bot');
+  bubble.classList.add('gradecard');
+  const n = v => (Number.isInteger(v) ? String(v) : String(v));
+
+  const head = document.createElement('div');
+  head.className = 'ghead';
+  let title = 'صححت الورقة';
+  if (report.title) title = 'صححت «' + report.title + '»';
+  head.innerHTML = '<b>' + esc(title) + '</b>' + (report.student ? ' · لـ ' + esc(report.student) : '');
+  bubble.appendChild(head);
+
+  const score = document.createElement('div');
+  score.className = 'gscore';
+  const pct = Number(report.percent) || 0;
+  score.innerHTML =
+    '<span class="gnum">' + esc(n(report.total)) + '</span>' +
+    '<span class="gof">من ' + esc(n(report.max_total)) + '</span>' +
+    '<span class="gpct ' + (pct >= 75 ? 'good' : (pct < 50 ? 'bad' : '')) + '">' + pct + '%</span>';
+  bubble.appendChild(score);
+
+  const c = report.counts || {};
+  const counts = document.createElement('div');
+  counts.className = 'gcounts';
+  counts.innerHTML =
+    '<span class="ok">صح ' + (c.correct || 0) + '</span>' +
+    (c.partial ? '<span class="mid">نص ' + c.partial + '</span>' : '') +
+    (c.wrong ? '<span class="bad">غلط ' + c.wrong + '</span>' : '') +
+    (c.blank ? '<span>فاضي ' + c.blank + '</span>' : '');
+  bubble.appendChild(counts);
+
+  const misses = (report.questions || []).filter(q => q.verdict !== 'correct');
+  if (misses.length){
+    const list = document.createElement('div');
+    list.className = 'glist';
+    misses.slice(0, 30).forEach(q => {
+      const item = document.createElement('div');
+      item.className = 'gitem';
+      const cls = q.verdict === 'wrong' || q.verdict === 'blank' ? 'bad' : 'mid';
+      const mk = q.verdict === 'unclear' ? '' :
+        '<span class="mk">' + esc(n(q.marks)) + ' من ' + esc(n(q.max)) + '</span>';
+      item.innerHTML =
+        '<div class="gq"><span class="tag ' + cls + '">' + esc(q.label) + '</span>' +
+        esc(q.n) + ') ' + esc(q.q || 'سؤال ' + q.n) + mk + '</div>' +
+        '<div class="grow2"><i>إجابتك:</i> ' + (esc(q.student) || 'مفيش') + '</div>' +
+        (q.answer ? '<div class="grow2 right"><i>الصح:</i> ' + esc(q.answer) + '</div>' : '') +
+        (q.why ? '<div class="gwhy">ليه: ' + esc(q.why) + '</div>' : '');
+      list.appendChild(item);
+    });
+    bubble.appendChild(list);
+  } else {
+    const allRight = document.createElement('div');
+    allRight.className = 'grow2 right';
+    allRight.textContent = 'كله صح — مفيش غلطة في الورقة.';
+    bubble.appendChild(allRight);
+  }
+
+  const notes = [];
+  if (report.unclear) notes.push('أسئلة مش قادر أحدد إجابتها: ' + report.unclear + ' — راجعها بنفسك.');
+  if (report.notes) notes.push(report.notes);
+  if (report.basis !== 'key') notes.push('مفيش مفتاح إجابة مرفوع، فالتصحيح على معرفة المنهج — راجع الدرجات قبل ما تسلمها.');
+  if (notes.length){
+    const note = document.createElement('div');
+    note.className = 'gnote' + (report.basis !== 'key' ? ' warn' : '');
+    note.textContent = notes.join(' ');
+    bubble.appendChild(note);
+  }
+
+  const acts = document.createElement('div');
+  acts.className = 'gacts';
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.textContent = 'انسخ التقرير';
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); copy.textContent = 'اتنسخ ✓'; }
+    catch(e){ copy.textContent = 'مش قادر أنسخ'; }
+    setTimeout(() => { copy.textContent = 'انسخ التقرير'; }, 1600);
+  };
+  acts.appendChild(copy);
+  bubble.appendChild(acts);
+
+  chat.appendChild(row);
+  scrollDown(stick);
+  return row;
+}
+
+async function gradePaper(payload, label){  if (busy) return;
+  hideWelcome();
+  if (label) addBubble(label, 'me');
+  setBusy(true);
+  showTyping('بقرا الورقة وبصحح… الصورة الكبيرة ممكن تاخد نص دقيقة.');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 120000);
+  try {
+    const fd = new FormData();
+    if (payload.file) fd.append('file', payload.file);
+    if (payload.answers) fd.append('answers', payload.answers);
+    if (payload.key) fd.append('key', payload.key);
+    if (payload.keyFile) fd.append('key_file', payload.keyFile);
+    if (payload.subject) fd.append('subject', payload.subject);
+    const res = await apiFetch('/api/grade', { method:'POST', body: fd, signal: ctrl.signal });
+    const raw = await res.text();
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch(e){}
+    hideTyping();
+    if (!res.ok) throw { status: res.status, detail: data && data.detail };
+    const text = ((data && data.text) || '').trim();
+    if (!text) throw { status: 502, detail: null };
+    if (data && data.report) addGradeCard(data.report, text);
+    else addBubble(fmt(text), 'bot', { html:true, raw: text });
+    pushPair(label || 'صحح الإجابات دي', text);
+    setOnline(true);
+  } catch (err) {
+    hideTyping();
+    let status = err && err.status;
+    if (err && err.name === 'AbortError') status = -1;
+    if (status === undefined) status = 0;
+    const d = err && err.detail;
+    const msg = status === -1
+      ? 'التصحيح خد وقت طويل. جرّب صورة أوضح وأصغر، أو اكتب الإجابات بدل الصورة.'
+      : ((typeof d === 'string' && /[\u0600-\u06FF]/.test(d)) ? d : arabicError(status, d));
+    addError(msg);
+  } finally {
+    clearTimeout(timer);
+    setBusy(false);
+  }
+}
+
+gradeBtnEl.addEventListener('click', openGradeSheet);
+document.getElementById('gClose').addEventListener('click', () => { gradeSheetEl.hidden = true; });
+gradeSheetEl.addEventListener('click', e => { if (e.target === gradeSheetEl) gradeSheetEl.hidden = true; });
+document.getElementById('gPick').addEventListener('click', () => gFileEl.click());
+document.getElementById('gPickKey').addEventListener('click', () => gKeyFileEl.click());
+gFileEl.addEventListener('change', () => {
+  const f = gFileEl.files && gFileEl.files[0];
+  gFileNameEl.textContent = f ? f.name : 'اختار صورة';
+});
+gKeyFileEl.addEventListener('change', () => {
+  const f = gKeyFileEl.files && gKeyFileEl.files[0];
+  gKeyNameEl.textContent = f ? f.name : 'ارفع مفتاح الإجابة';
+});
+document.getElementById('gGo').addEventListener('click', () => {
+  const answers = gAnswersEl.value.trim();
+  const file = gFileEl.files && gFileEl.files[0];
+  const keyFile = gKeyFileEl.files && gKeyFileEl.files[0];
+  if (!answers && !file){ gErrShow('ارفع صورة ورقة الإجابة أو اكتب الإجابات الأول.'); return; }
+  const payload = {
+    answers: answers,
+    file: file || null,
+    key: gKeyEl.value.trim(),
+    keyFile: keyFile || null,
+    subject: gSubjectEl.value.trim()
+  };
+  gradeSheetEl.hidden = true;
+  resetGradeSheet();
+  gradePaper(payload, 'صحح ورقة الإجابة');
+});
 
 
 /* ---------- مهام تصحى لوحدها ---------- */
