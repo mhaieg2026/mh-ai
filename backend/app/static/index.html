@@ -74,6 +74,7 @@
     width:28px;height:28px;border-radius:9px;background:#24252C;display:flex;align-items:center;
     justify-content:center;font-size:10px;color:var(--gold);flex:0 0 auto;margin-top:2px;font-weight:700;
   }
+  .avatar svg{width:15px;height:15px}
   .bubble .copy{
     display:block;margin-top:6px;background:none;border:0;color:var(--gray);font-family:inherit;
     font-size:11.5px;cursor:pointer;padding:0;
@@ -238,6 +239,51 @@
   .taskcard .tacts button.no{background:#3a1f1f;border-color:#5c2c2c;color:#f0d6d6}
   .taskcard .tacts button:disabled{opacity:.5;cursor:default}
 
+  /* ---------- persona picker ---------- */
+  .pbar{display:flex;align-items:center;gap:6px;margin:0 2px 6px}
+  .pbtn{
+    display:inline-flex;align-items:center;gap:7px;background:var(--card2);border:1px solid var(--line);
+    color:#C6C3BA;font-family:inherit;font-size:12.5px;border-radius:999px;padding:5px 11px;
+    cursor:pointer;min-height:32px;
+  }
+  .pbtn:active{background:#26272f}
+  .pbtn .g{font-size:14px;line-height:1;display:inline-flex;align-items:center}
+  .pbtn .g svg{width:15px;height:15px}
+  .pbtn b{color:var(--ivory);font-weight:600}
+  .pbtn .caret{color:#6a6b74;font-size:10px}
+  #personaSheet{position:fixed;inset:0;z-index:45;background:rgba(0,0,0,.62);display:flex;align-items:flex-end;justify-content:center}
+  #personaSheet[hidden]{display:none}
+  #personaSheet .sheet{
+    width:min(560px,100%);max-height:82vh;overflow:auto;background:var(--card);
+    border:1px solid var(--line);border-radius:18px 18px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom));
+  }
+  #personaSheet h3{margin:0 0 4px;font-size:15px;color:var(--ivory);font-weight:600}
+  #personaSheet .sect{margin:6px 0 10px;font-size:12px;color:#8a8b94;line-height:1.6}
+  .pitem{
+    display:flex;align-items:center;gap:10px;width:100%;text-align:start;background:var(--card2);
+    border:1px solid var(--line);border-radius:14px;padding:11px 12px;margin-bottom:8px;color:var(--ivory);
+    font-family:inherit;cursor:pointer;
+  }
+  .pitem .g{
+    width:34px;height:34px;border-radius:10px;background:#22232A;display:flex;align-items:center;
+    justify-content:center;font-size:15px;flex:0 0 auto;
+  }
+  .pitem .g svg{width:16px;height:16px}
+  .pitem .tx{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .pitem .nm{font-size:13.5px;font-weight:600}
+  .pitem .tg{font-size:11.5px;color:#8a8b94;line-height:1.5}
+  .pitem.on{border-color:#4a4326;background:#211f18}
+  .pitem .chk{margin-inline-start:auto;color:var(--gold);font-size:14px;opacity:0;flex:0 0 auto}
+  .pitem.on .chk{opacity:1}
+  #personaSheet .close{
+    min-height:44px;width:100%;margin-top:6px;border-radius:12px;border:1px solid var(--line);
+    background:transparent;color:var(--ivory);font-family:inherit;font-size:13px;cursor:pointer;
+  }
+  .personachip{
+    align-self:center;font-size:11.5px;color:#8a8b94;border:1px solid var(--line);border-radius:999px;
+    padding:3px 10px;background:var(--card2);
+  }
+
   /* ---------- tasks / approvals panel ---------- */
   #panel{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.62);display:flex;align-items:flex-end;justify-content:center}
   #panel[hidden]{display:none}
@@ -378,7 +424,23 @@
   </div>
 </div>
 
+<div id="personaSheet" hidden role="dialog" aria-modal="true" aria-label="اختيار الشخصية">
+  <div class="sheet">
+    <h3>الشخصية</h3>
+    <div class="sect">كل شخصية بترد بأسلوبها. اختيارك بيتحفظ مع المحادثة، وتقدر تغيّره في أي وقت من غير ما تبدأ من الأول.</div>
+    <div id="personaList"></div>
+    <button class="close" id="personaClose" type="button">اقفل</button>
+  </div>
+</div>
+
 <form id="f" autocomplete="off">
+  <div class="pbar">
+    <button id="btnPersona" class="pbtn" type="button" aria-haspopup="dialog" title="اختار شخصية المحادثة">
+      <span class="g" id="pGlyph">MH</span>
+      <span>الشخصية: <b id="pName">عادي</b></span>
+      <span class="caret">▾</span>
+    </button>
+  </div>
   <div class="cbox">
     <textarea id="msg" rows="1" placeholder="اكتب رسالتك…" enterkeyhint="send" aria-label="رسالتك"></textarea>
     <div class="cbar">
@@ -496,7 +558,7 @@ function makeRow(who, extraClass){
   row.className = 'row ' + who + (extraClass ? ' ' + extraClass : '');
   if (who === 'bot'){
     const av = document.createElement('div');
-    av.className = 'avatar'; av.textContent = 'MH';
+    av.className = 'avatar'; av.innerHTML = personaGlyph(persona);
     row.appendChild(av);
   }
   const b = document.createElement('div');
@@ -569,6 +631,125 @@ function setBusy(v){
   /* the input stays usable so he can keep typing the next message */
   if (!v) input.focus();
 }
+
+/* ---------- الشخصيات: النبرة اللي الرد بيتكتب بيها ----------
+   القايمة من /api/personas، والاختيار بيتحفظ على المحادثة عند السيرفر.
+   المحادثة الجديدة بتورث الشخصية اللي مختارة دلوقتي، والزرار فوق الخانة
+   بيوريك انت بتتكلم مع مين. */
+const personaSheet = document.getElementById('personaSheet');
+const personaListEl = document.getElementById('personaList');
+const personaBtn = document.getElementById('btnPersona');
+const personaGlyphEl = document.getElementById('pGlyph');
+const personaNameEl = document.getElementById('pName');
+const personaClose = document.getElementById('personaClose');
+
+let persona = 'default';
+let personaList = [{ id:'default', name:'عادي', glyph:'MH', tagline:'رد MH AI العادي، من غير شخصية.' }];
+
+function personaOf(id){
+  return personaList.find(p => p.id === id) || personaList[0];
+}
+
+/* أيقونة لكل شخصية: SVG بنفس لون الأيقونات التانية في التطبيق، عشان الزرار
+   يبان زي باقي الأزرار من غير ما نعتمد على خط إيموجي موجود أو لأ. */
+const PERSONA_ICONS = {
+  friend: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/></svg>',
+  advisor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>',
+  manager: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>',
+  coach: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
+};
+
+function personaGlyph(id){
+  const icon = PERSONA_ICONS[id];
+  if (icon) return icon;
+  return esc(personaOf(id).glyph || 'MH');
+}
+
+function renderPersonas(){
+  personaListEl.innerHTML = '';
+  personaList.forEach(p => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pitem' + (p.id === persona ? ' on' : ''); b.dataset.id = p.id;
+    const g = document.createElement('span'); g.className = 'g'; g.innerHTML = personaGlyph(p.id);
+    const tx = document.createElement('span'); tx.className = 'tx';
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = p.name;
+    const tg = document.createElement('span'); tg.className = 'tg'; tg.textContent = p.tagline || '';
+    tx.append(nm, tg);
+    const chk = document.createElement('span'); chk.className = 'chk'; chk.textContent = '✓';
+    b.append(g, tx, chk);
+    b.onclick = () => choosePersona(p.id);
+    personaListEl.appendChild(b);
+  });
+}
+
+function setPersonaUI(){
+  const p = personaOf(persona);
+  personaGlyphEl.innerHTML = personaGlyph(persona);
+  personaNameEl.textContent = p.name;
+  personaListEl.querySelectorAll('.pitem').forEach(el => el.classList.toggle('on', el.dataset.id === persona));
+}
+
+function openPersonaSheet(){
+  personaSheet.hidden = false;
+  renderPersonas();
+  setPersonaUI();
+}
+function closePersonaSheet(){ personaSheet.hidden = true; }
+
+function addPersonaChip(name){
+  const d = document.createElement('div');
+  d.className = 'personachip';
+  d.textContent = 'الشخصية: ' + name;
+  chat.appendChild(d);
+  scrollDown(true);
+}
+
+async function loadPersonas(){
+  try {
+    const res = await apiFetch('/api/personas');
+    if (res.ok){
+      const data = await res.json();
+      if (Array.isArray(data.personas) && data.personas.length) personaList = data.personas;
+    }
+  } catch(e){}
+  renderPersonas();
+  setPersonaUI();
+}
+
+async function choosePersona(id){
+  if (id === persona){ closePersonaSheet(); return; }
+  if (busy){ closePersonaSheet(); note('استنى الرد يخلص وبعدين غيّر الشخصية.'); return; }
+  const before = persona;
+  persona = id;
+  setPersonaUI();
+  closePersonaSheet();
+  if (convId){
+    /* Saved on the conversation, so a reload comes back with the same tone. */
+    let out = { ok:false, data:{} };
+    try {
+      const res = await apiFetch('/api/conversations/' + convId, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ persona: id })
+      });
+      let data = {};
+      try { data = await res.json(); } catch(e){}
+      out = { ok: res.ok, status: res.status, data };
+    } catch(e){}
+    if (!out.ok){
+      persona = before;
+      setPersonaUI();
+      addError((out.data && out.data.detail) || 'مش قادر أغيّر الشخصية دلوقتي.');
+      return;
+    }
+  }
+  addPersonaChip(personaOf(id).name);
+  input.focus();
+}
+
+personaBtn.addEventListener('click', openPersonaSheet);
+personaClose.addEventListener('click', closePersonaSheet);
+personaSheet.addEventListener('click', e => { if (e.target === personaSheet) closePersonaSheet(); });
 
 /* ---------- welcome / chips ---------- */
 const SUGGESTIONS = [
@@ -711,7 +892,7 @@ async function ask(text, opts){
     /* The server owns the thread: it stores this turn and answers from this
        conversation's own messages. The browser sends its own tail as well so the
        model can start on the first byte instead of waiting for the database. */
-    const body = { message: text, conversation_id: convId, history: prior };
+    const body = { message: text, conversation_id: convId, history: prior, persona: persona };
     hideTyping();
 
     /* The reply is written into the bubble as it arrives; if the stream cannot
@@ -1120,7 +1301,7 @@ async function handleRecording(){
       note('التسجيل قصير أوي. دوس على المايك واتكلم.'); return;
     }
     const { ok, status, data } = await postJSON('/api/voice', {
-      audio_b64: wav.b64, mime: 'audio/wav', speak: voiceOn, history: history.slice(-10)
+      audio_b64: wav.b64, mime: 'audio/wav', speak: voiceOn, history: history.slice(-10), persona: persona
     }, 120000);
     hideTyping();
     if (!ok) throw { status, detail: data && data.detail };
@@ -1878,6 +2059,7 @@ function startNewChat(){
   input.value = ''; input.style.height = 'auto';
   closeSide();
   loadConversations();
+  setPersonaUI();
   input.focus();
 }
 
@@ -1888,6 +2070,8 @@ async function openConversation(id){
   if (!res.ok){ addError('مش قادر أفتح المحادثة دي.'); return; }
   const data = await res.json();
   convId = data.id;
+  persona = data.persona || 'default';
+  setPersonaUI();
   history = [];
   clearChat();
   hideWelcome();
@@ -1921,6 +2105,7 @@ sideNew.addEventListener('click', () => { startNewChat(); });
 
 /* ---------- boot: the server holds the threads now ---------- */
 async function boot(){
+  await loadPersonas();
   let legacy = [];
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
