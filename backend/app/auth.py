@@ -335,7 +335,15 @@ def me(user: User = Depends(get_current_user), db: OrmSession = Depends(get_sess
     kinds = {kind: {"used": quota_used(db, user.id, kind), "limit": FREE_LIMITS.get(kind, 0)}
              for kind in FREE_LIMITS}
     return {
-        "user": {"id": user.id, "plan": user.plan, "locale": user.locale, "created_at": user.created_at},
+        "user": {
+            "id": user.id,
+            "plan": user.plan,
+            "locale": user.locale,
+            "created_at": user.created_at,
+            "email": user.email,
+            "name": user.name,
+            "role": user.role or "user",
+        },
         "usage_today": kinds,
         "day": today(),
     }
