@@ -68,10 +68,10 @@ jobs:
       - name: Publish the APK as a release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.0
-          name: MH AI 0.3.0
+          tag_name: v0.3.1
+          name: MH AI 0.3.1
           body: |
-            نسخة الأندرويد الأولى من MH AI — واجهة WebView بتفتح https://mh-ai-dd2a.onrender.com
+            نسخة الأندرويد من MH AI — واجهة WebView بتفتح https://mh-ai-dd2a.onrender.com
           files: mobile/build/app/outputs/flutter-apk/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
