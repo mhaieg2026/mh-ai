@@ -38,11 +38,14 @@ log = logging.getLogger("mh_ai.study")
 router = APIRouter(prefix="/api", tags=["study"])
 
 FONT_DIR = Path(__file__).parent / "static" / "fonts"
-GOLD = HexColor("#B08A1E")
+GOLD = HexColor("#C9A227")
 INK = HexColor("#14140F")
 GREY = HexColor("#5A5A52")
 LINE = HexColor("#D9CFAF")
 CREAM = HexColor("#FBF7EC")
+GREEN = HexColor("#1F5A3A")     # the booklets' heading colour
+BRAND_NAME = "MR. MOHAMED HANY"
+BRAND_PHONE = "01064654875"
 
 MAX_TOPIC = 200
 FONT_REGULAR = "MHArabic"
@@ -171,7 +174,13 @@ def _wrap(text: str, font: str, size: float, width: float) -> list[str]:
 
 
 class Sheet:
-    """Draws the cover and the body, moving to a new page when the ink runs out."""
+    """Draws the cover and the body in MH's own booklet identity.
+
+    The cover is the brand's: a dark Cairo night, a gold frame, the circular MH
+    monogram, a white title, «شرح» and the grade, and his name and number at the
+    foot. Every inner page carries the MH watermark behind the text, green
+    headings and the footer with his name, number and the page.
+    """
 
     def __init__(self, out: io.BytesIO, sheet: dict) -> None:
         self.c = canvas.Canvas(out, pagesize=A4)
@@ -179,65 +188,129 @@ class Sheet:
         self.margin = 52
         self.sheet = sheet
         self.page = 0
+        self._out = out
+
+    # ---------- shared bits ----------
+    def _skyline(self, base_y: float, scale: float = 1.0, color=HexColor("#2A2118")) -> None:
+        """A Cairo silhouette: domes, minarets and a pyramid, drawn in shapes."""
+        c = self.c
+        c.setFillColor(color)
+        step = 34 * scale
+        x = 0.0
+        heights = [26, 34, 22, 44, 30, 20, 38, 26, 46, 24, 32, 20, 40, 28, 36, 22, 30, 42, 24, 34]
+        i = 0
+        while x < self.width + step:
+            h = heights[i % len(heights)] * scale
+            c.rect(x, base_y, step * 0.72, h, fill=1, stroke=0)
+            if i % 5 == 2:
+                # a dome on this block
+                c.circle(x + step * 0.36, base_y + h, step * 0.34, fill=1, stroke=0)
+            if i % 7 == 3:
+                # a minaret
+                c.rect(x + step * 0.8, base_y, step * 0.16, h + 40 * scale, fill=1, stroke=0)
+                c.circle(x + step * 0.88, base_y + h + 44 * scale, step * 0.12, fill=1, stroke=0)
+            x += step
+            i += 1
+        # one pyramid, the city's other silhouette
+        c.setFillColor(color)
+        p = c.beginPath()
+        p.moveTo(self.width * 0.62, base_y)
+        p.lineTo(self.width * 0.74, base_y + 92 * scale)
+        p.lineTo(self.width * 0.86, base_y)
+        p.close()
+        c.drawPath(p, fill=1, stroke=0)
+
+    def _watermark(self) -> None:
+        """MH behind the text, faint enough to read through."""
+        c = self.c
+        c.saveState()
+        c.setFillColor(HexColor("#EFE6CC"))
+        c.setFont("Helvetica-Bold", 175)
+        c.translate(self.width / 2, self.height / 2 - 40)
+        c.rotate(18)
+        c.drawCentredString(0, 0, "MH")
+        c.restoreState()
+
+    def _footer(self) -> None:
+        c = self.c
+        c.setFillColor(GOLD)
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(self.margin, self.margin - 18, BRAND_NAME)
+        c.setFont("Helvetica", 9)
+        c.setFillColor(GREY)
+        c.drawString(self.margin + pdfmetrics.stringWidth(BRAND_NAME, "Helvetica-Bold", 10) + 8,
+                     self.margin - 18, BRAND_PHONE)
+        c.setFont("Helvetica-Bold", 10)
+        c.setFillColor(GOLD)
+        c.drawRightString(self.width - self.margin, self.margin - 18, str(self.page))
 
     # ---------- cover ----------
     def cover(self) -> None:
         c, w, h = self.c, self.width, self.height
-        c.setFillColor(CREAM)
+        c.setFillColor(HexColor("#0E0F12"))
         c.rect(0, 0, w, h, fill=1, stroke=0)
-        c.setFillColor(INK)
-        c.rect(0, h - 132, w, 132, fill=1, stroke=0)
+
+        # a warm glow behind the title, then the city at the foot of the page
+        self._skyline(96, 1.0)
+        self._skyline(64, 1.35, HexColor("#1A1712"))
+
+        c.setStrokeColor(GOLD)
+        c.setLineWidth(2.4)
+        c.rect(26, 26, w - 52, h - 52, fill=0, stroke=1)
+        c.setLineWidth(0.9)
+        c.rect(34, 34, w - 68, h - 68, fill=0, stroke=1)
+
+        # monogram
+        cx, cy = w / 2, h - 168
         c.setFillColor(GOLD)
-        c.rect(0, h - 138, w, 6, fill=1, stroke=0)
+        c.circle(cx, cy, 46, fill=1, stroke=0)
+        c.setFillColor(HexColor("#0E0F12"))
+        c.setFont("Helvetica-Bold", 34)
+        c.drawCentredString(cx, cy - 12, "MH")
+        c.setFillColor(GOLD)
+        c.setFont("Helvetica-Bold", 11)
+        c.drawCentredString(cx, cy - 66, BRAND_NAME)
+
+        c.setFillColor(HexColor("#FFFFFF"))
+        c.setFont(FONT_BOLD, 34)
+        y = h - 300
+        for line in _wrap(shape(self.sheet["title"]), FONT_BOLD, 34, w - 2 * self.margin)[:4]:
+            c.drawCentredString(w / 2, y, line)
+            y -= 46
 
         c.setFillColor(GOLD)
-        c.circle(self.margin + 26, h - 66, 26, fill=1, stroke=0)
-        c.setFillColor(INK)
-        # Latin text needs a Latin face: the Arabic font has no glyphs for it.
-        c.setFont("Helvetica-Bold", 19)
-        c.drawCentredString(self.margin + 26, h - 74, "MH")
+        c.setFont(FONT_BOLD, 22)
+        c.drawCentredString(w / 2, y - 10, shape(self.sheet["kind"]))
 
-        c.setFillColor(CREAM)
-        c.setFont("Helvetica-Bold", 17)
-        c.drawRightString(w - self.margin, h - 58, "MH AI")
-        c.setFont(FONT_REGULAR, 11)
-        c.drawRightString(w - self.margin, h - 80, shape("مساعد المذاكرة — وضع المستر"))
+        grade = self.sheet["grade"] or ""
+        if grade:
+            c.setFillColor(HexColor("#E8E3D6"))
+            c.setFont(FONT_REGULAR, 17)
+            c.drawCentredString(w / 2, y - 46, shape(grade))
 
-        c.setFillColor(INK)
-        c.setFont(FONT_BOLD, 30)
-        title_lines = _wrap(shape(self.sheet["title"]), FONT_BOLD, 30, w - 2 * self.margin)
-        y = h - 260
-        for line in title_lines[:4]:
-            c.drawRightString(w - self.margin, y, line)
-            y -= 42
-
-        c.setFillColor(GOLD)
-        c.setFont(FONT_BOLD, 18)
-        c.drawRightString(w - self.margin, y - 6, shape(self.sheet["kind"]))
-        y -= 44
-
-        c.setFillColor(GREY)
-        c.setFont(FONT_REGULAR, 13)
-        meta = " · ".join(part for part in (self.sheet["subject"], self.sheet["grade"]) if part)
-        if meta:
-            c.drawRightString(w - self.margin, y, shape(meta))
-            y -= 26
+        if self.sheet["subject"]:
+            c.setFillColor(GOLD)
+            c.setFont(FONT_REGULAR, 14)
+            c.drawCentredString(w / 2, y - 74, shape(self.sheet["subject"]))
 
         if self.sheet["intro"]:
-            c.setFillColor(INK)
+            c.setFillColor(HexColor("#CFC9BB"))
             c.setFont(FONT_REGULAR, 14)
-            for line in _wrap(shape(self.sheet["intro"]), FONT_REGULAR, 14, w - 2 * self.margin)[:6]:
-                c.drawRightString(w - self.margin, y, line)
-                y -= 24
+            intro_y = y - 118
+            for line in _wrap(shape(self.sheet["intro"]), FONT_REGULAR, 14, w - 2 * self.margin - 60)[:5]:
+                c.drawCentredString(w / 2, intro_y, line)
+                intro_y -= 24
 
-        c.setStrokeColor(LINE)
-        c.setLineWidth(1)
-        c.rect(self.margin / 2, self.margin / 2, w - self.margin, h - self.margin, fill=0, stroke=1)
-        c.setFillColor(GREY)
-        c.setFont(FONT_REGULAR, 10)
-        c.drawCentredString(w / 2, self.margin + 12, shape("اتعمل بواسطة مساعد MH"))
-        c.setFont("Helvetica", 9)
-        c.drawCentredString(w / 2, self.margin - 2, "mh-ai-dd2a.onrender.com")
+        c.setFillColor(HexColor("#FFFFFF"))
+        c.setFont(FONT_BOLD, 17)
+        c.drawCentredString(w / 2, 196, BRAND_NAME)
+        c.setFillColor(GOLD)
+        c.setFont("Helvetica-Bold", 14)
+        c.drawCentredString(w / 2, 172, BRAND_PHONE)
+        c.setFont(FONT_REGULAR, 11)
+        c.setFillColor(HexColor("#B9B2A2"))
+        c.drawCentredString(w / 2, 150, shape("ثانوية عامة — تاريخ"))
+
         self.c.showPage()
         self.page = 0
 
@@ -246,27 +319,21 @@ class Sheet:
         c, w, h = self.c, self.width, self.height
         c.setFillColor(CREAM)
         c.rect(0, 0, w, h, fill=1, stroke=0)
-        c.setStrokeColor(LINE)
-        c.setLineWidth(1)
+        self._watermark()
+        c.setStrokeColor(GOLD)
+        c.setLineWidth(1.1)
         c.rect(self.margin / 2, self.margin / 2, w - self.margin, h - self.margin, fill=0, stroke=1)
-        c.setFillColor(GOLD)
-        c.setFont(FONT_BOLD, 10)
-        c.drawRightString(w - self.margin, h - self.margin - 22, shape("وضع المستر"))
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(self.margin, h - self.margin - 22, "MH AI")
-        c.setFillColor(GREY)
-        c.setFont(FONT_REGULAR, 9)
         self.page += 1
-        c.drawCentredString(w / 2, self.margin - 6, str(self.page))
+        self._footer()
 
     def _new_page(self) -> None:
         self.c.showPage()
         self._frame()
-        self.y = self.height - self.margin - 64
+        self.y = self.height - self.margin - 40
 
     def _line(self, text: str, font: str, size: float, color, *, gap: float = 8, indent: float = 0) -> None:
         for line in _wrap(shape(text), font, size, self.width - 2 * self.margin - indent):
-            if self.y < self.margin + 40:
+            if self.y < self.margin + 44:
                 self._new_page()
             self.c.setFillColor(color)
             self.c.setFont(font, size)
@@ -274,43 +341,46 @@ class Sheet:
             self.y -= size + gap
 
     def _heading(self, text: str) -> None:
-        if self.y < self.margin + 90:
+        if self.y < self.margin + 110:
             self._new_page()
-        self.y -= 6
-        self.c.setFillColor(GOLD)
-        self.c.setFont(FONT_BOLD, 17)
+        self.y -= 10
+        self.c.setFillColor(GREEN)
+        self.c.setFont(FONT_BOLD, 20)
         self.c.drawRightString(self.width - self.margin, self.y, shape(text))
-        self.y -= 8
-        self.c.setStrokeColor(GOLD)
-        self.c.setLineWidth(1.2)
+        self.y -= 10
+        self.c.setStrokeColor(GREEN)
+        self.c.setLineWidth(1.4)
         self.c.line(self.margin, self.y, self.width - self.margin, self.y)
-        self.y -= 22
+        self.y -= 24
 
     def body(self) -> None:
         # The cover already ended its page: frame this one instead of adding a
         # blank page between them.
         self._frame()
-        self.y = self.height - self.margin - 64
+        self.y = self.height - self.margin - 46
+
         self.c.setFillColor(INK)
-        self.c.setFont(FONT_BOLD, 22)
-        self.c.drawRightString(self.width - self.margin, self.y, shape(self.sheet["title"]))
-        self.y -= 38
+        self.c.setFont(FONT_BOLD, 26)
+        for line in _wrap(shape(self.sheet["title"]), FONT_BOLD, 26, self.width - 2 * self.margin):
+            self.c.drawRightString(self.width - self.margin, self.y, line)
+            self.y -= 34
+        self.y -= 6
 
         if self.sheet["objectives"]:
             self._heading("أهداف الورقة")
             for item in self.sheet["objectives"]:
-                self._line("• " + item, FONT_REGULAR, 13.5, INK, gap=9)
+                self._line("• " + item, FONT_REGULAR, 15, INK, gap=10)
 
         for section in self.sheet["sections"]:
             self._heading(section["heading"])
             for point in section["points"]:
-                self._line("• " + point, FONT_REGULAR, 13.5, INK, gap=9)
+                self._line("• " + point, FONT_REGULAR, 15, INK, gap=10)
 
         if self.sheet["questions"]:
             self._heading("أسئلة وإجاباتها")
             for index, qa in enumerate(self.sheet["questions"], start=1):
-                self._line(f"{index}) {qa['q']}", FONT_BOLD, 13.5, INK, gap=7)
-                self._line("الإجابة: " + qa["a"], FONT_REGULAR, 12.5, GREY, gap=12, indent=10)
+                self._line(f"{index}) {qa['q']}", FONT_BOLD, 15, INK, gap=8)
+                self._line("الإجابة: " + qa["a"], FONT_REGULAR, 14, GREY, gap=14, indent=12)
         self.c.showPage()
 
     def build(self) -> bytes:
@@ -318,7 +388,7 @@ class Sheet:
         self.cover()
         self.body()
         self.c.save()
-        return self._out.getvalue() if hasattr(self, "_out") else b""
+        return self._out.getvalue()
 
 
 class SheetIn(BaseModel):
@@ -332,9 +402,7 @@ def build_pdf(sheet: dict) -> bytes:
     """The whole document as bytes, ready to stream to the browser."""
     _register_fonts()
     buffer = io.BytesIO()
-    doc = Sheet(buffer, sheet)
-    doc._out = buffer
-    doc.build()
+    Sheet(buffer, sheet).build()
     return buffer.getvalue()
 
 
