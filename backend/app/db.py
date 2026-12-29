@@ -160,6 +160,32 @@ def get_session() -> Generator[OrmSession, None, None]:
     finally:
         session.close()
 
+# Columns added after the first deploy. create_all makes new tables, never new
+# columns, so a live database needs these said out loud once.
+_NEW_COLUMNS = (
+    ("users", "password_hash", "TEXT"),
+    ("users", "role", "TEXT DEFAULT 'user'"),
+    ("users", "last_login_at", "BIGINT"),
+)
+
+
+def _ensure_columns(engine: Engine) -> None:
+    """Add the columns above to a database that predates them (Postgres only).
+
+    SQLite in the tests is created fresh every run, so create_all already has
+    them there.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        for table, column, ddl in _NEW_COLUMNS:
+            conn.exec_driver_sql(
+                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}"
+            )
+
+
 def init_db(engine: Engine | None = None) -> None:
-    """Create missing tables and their indexes. Does not migrate existing tables."""
-    Base.metadata.create_all(engine if engine is not None else get_engine())
+    """Create missing tables and their indexes, and add the newer columns."""
+    engine = engine if engine is not None else get_engine()
+    Base.metadata.create_all(engine)
+    _ensure_columns(engine)

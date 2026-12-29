@@ -132,6 +132,8 @@ def get_current_user(
     user = user_for_token(db, authorization.split(" ", 1)[1].strip())
     if user is None:
         raise _unauthorized()
+    if (user.status or "active") != "active":
+        raise HTTPException(status_code=403, detail="الحساب ده موقوف دلوقتي. كلم الإدارة.")
     return user
 
 

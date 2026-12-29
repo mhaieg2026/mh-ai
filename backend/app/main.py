@@ -23,6 +23,7 @@ from .images import router as images_router
 from .search import router as search_router
 from .tasks_api import router as tasks_router
 from .conversations import router as conversations_router
+from .accounts import router as accounts_router
 from .video import router as video_router
 from .voice import NoSpeechError, VoiceError, synthesize, transcribe, tts_available
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
@@ -98,6 +99,7 @@ app.include_router(auth_router)
 # Tasks: start a task, watch it, answer its approvals.
 app.include_router(tasks_router)
 app.include_router(conversations_router)
+app.include_router(accounts_router)
 
 GREETING = "أهلًا بك في MH AI Assistant ✨"
 

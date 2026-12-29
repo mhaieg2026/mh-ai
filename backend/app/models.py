@@ -46,8 +46,30 @@ class User(Base):
     locale: Mapped[str] = mapped_column(Text, server_default=text("'ar-EG'"))
     plan: Mapped[str] = mapped_column(Text, server_default=text("'free'"))
     status: Mapped[str] = mapped_column(Text, server_default=text("'active'"))
+    # Set only for accounts that sign in with a password; a device account has none.
+    password_hash: Mapped[str | None] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text, server_default=text("'user'"))
+    last_login_at: Mapped[int | None] = mapped_column(EpochMs)
     created_at: Mapped[int] = mapped_column(EpochMs)
     updated_at: Mapped[int] = mapped_column(EpochMs)
+
+
+class InviteCode(Base):
+    """One code, one person: signup needs a code that is unused and unexpired."""
+
+    __tablename__ = "invite_codes"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    code: Mapped[str] = mapped_column(Text, unique=True)
+    created_by: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(EpochMs)
+    expires_at: Mapped[int | None] = mapped_column(EpochMs)
+    used_at: Mapped[int | None] = mapped_column(EpochMs)
+    used_by: Mapped[str | None] = mapped_column(Text)
+
+
+Index("idx_invite_code", InviteCode.code)
 
 
 class Session(Base):
