@@ -10,6 +10,7 @@ Egyptian Arabic. It is live today on a free host, with a real model behind it.
 | Chat in Egyptian Arabic (`/api/chat`) | works, with conversation history |
 | Voice: speech-to-text + spoken reply (`/api/voice`, `/api/tts`) | works, voice **Achird**; free tier allows ~10 TTS requests/day |
 | Files: PDF / Word / text / image -> extract, summarise, translate (`/api/file/*`) | works |
+| Recordings: an uploaded audio file -> transcript, summary, key points (`/api/audio/transcribe`) | works; free Gemini STT, a long file is split and the result stays in the conversation as an artifact |
 | Images: AI generation + real photos (`/api/image`) | works (Gemini -> Pollinations -> Wikimedia) |
 | Web search with sources (`/api/search`) | works (SearXNG + Wikipedia + DuckDuckGo) |
 | Short video 1080x1920 (`/api/video`) | works; render runs on GitHub Actions, needs `GITHUB_TOKEN` |

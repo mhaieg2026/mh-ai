@@ -50,9 +50,14 @@ _EXT = {
     "video/webm": ".webm",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
 }
 
-KIND_LABELS = {"image": "صورة", "audio": "صوت", "video": "فيديو", "document": "مستند"}
+KIND_LABELS = {
+    "image": "صورة", "audio": "صوت", "video": "فيديو",
+    "document": "مستند", "transcript": "تفريغ",
+}
 
 
 def _mime_only(mime: str) -> str:
@@ -132,6 +137,10 @@ def public(row: Artifact) -> dict[str, Any]:
     for key in (
         "title", "prompt", "width", "height", "duration_s", "source_url", "job_id",
         "format", "slides", "blocks", "source",
+        # A transcript keeps its summary and points beside the text, so the card
+        # in the conversation draws without opening the file.
+        "summary", "points", "chars", "segments", "language", "source_filename",
+        "truncated",
     ):
         value = meta.get(key)
         if value not in (None, ""):
