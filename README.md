@@ -13,6 +13,7 @@ Egyptian Arabic. It is live today on a free host, with a real model behind it.
 | Images: AI generation + real photos (`/api/image`) | works (Gemini -> Pollinations -> Wikimedia) |
 | Web search with sources (`/api/search`) | works (SearXNG + Wikipedia + DuckDuckGo) |
 | Short video 1080x1920 (`/api/video`) | works; render runs on GitHub Actions, needs `GITHUB_TOKEN` |
+| Charts: CSV / Excel / numbers -> analysis + PNG (`/api/chart`) | works, drawn on the server with matplotlib |
 | WhatsApp Cloud API webhook | code ready, **no Meta credentials yet** |
 | Accounts, database, memory, tasks, approvals | **not built yet** - this is Phase 1, see `docs/` |
 
@@ -241,4 +242,30 @@ curl -s https://mh-ai-dd2a.onrender.com/api/personas
 curl -s -X POST https://mh-ai-dd2a.onrender.com/api/chat \
   -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
   -d '{"message":"أبدأ مشروع صغير إزاي؟","persona":"manager"}'
+```
+
+## 9) الأرقام: تحليل ورسم بياني (v0.7)
+
+ابعت أرقام في الشات («حلل الأرقام دي: يناير 120، فبراير 90…») أو ارفع ملف CSV/Excel
+على `POST /api/chart`، والرد بيرجّع تحليل قصير + صورة الرسم في نفس المحادثة.
+
+- الحساب كله في `backend/app/charts.py`: العدد، الإجمالي، المتوسط، الوسيط، أعلى
+  وأقل رقم، الفرق من أول رقم لآخره ونسبته، الاتجاه (صاعد/نازل/ثابت بميل خط
+  الانحدار)، ونسبة كل بند من الإجمالي.
+- الرسم بـ matplotlib: أعمدة لحد ١٠ فئات، وخط لو العناوين فترات (شهور/سنين/تواريخ)
+  أو النقط كتير. العربي بيتشكّل بـ arabic-reshaper + python-bidi وبخط Amiri اللي
+  في `app/static/fonts`، فالعنوان والمحاور بيتقروا من اليمين للشمال.
+- من غير أي مزوّد: مفيش نداء شبكة ومفيش استهلاك كوتة صور. matplotlib بتتحمّل
+  كسول جوه `render()`، فالشات العادي مش بيدفع تمنها في وقت التشغيل.
+- حدود آمنة: ٢٠ ألف حرف، ٥٠٠٠ صف، ٦ ميجا للملف، والرسم بياخد ٦٠ نقطة بالكتير
+  (الباقي بيتوزّع بالتساوي). الرقم الغلط بيترفض بجملة، مش بيتقص ويسكت.
+- الصورة بتتحفظ كـ artifact زي أي صورة في المحادثة، فبتفضل بعد إعادة التحميل
+  وبتنزل من نفس اللينك.
+- Excel بيتقرا من غير مكتبة زيادة: zipfile + XML جوه الشيت، زي ما `files.py`
+  بيقرا الـdocx.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/chart \
+  -H "Authorization: Bearer $TOKEN" \
+  -F 'file=@sales.csv' -F 'title=مبيعات أول السنة'
 ```
