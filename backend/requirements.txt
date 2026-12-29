@@ -11,3 +11,6 @@ psycopg[binary]>=3.1,<4.0
 # Database layer: models.py + db.py. SQLite locally, Postgres on the server.
 SQLAlchemy>=2.0,<3.0
 alembic>=1.13,<2.0
+reportlab
+arabic-reshaper
+python-bidi

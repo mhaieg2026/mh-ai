@@ -403,6 +403,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span>مهمة</span>
       </button>
+      <button class="tool" id="btnSheet" type="button" title="مذكرة أو حصة أو امتحان PDF بهوية MH جاهز للطبع">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
+        <span>مذكرة</span>
+      </button>
       <span class="kbd">إنتر يبعت · شيفت+إنتر سطر جديد</span>
       <button id="send" type="submit" aria-label="إرسال">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#15130D" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -1619,6 +1623,64 @@ adminBtn.addEventListener('click', () => {
   loadAdmin();
 });
 adminClose.addEventListener('click', () => { adminEl.hidden = true; });
+
+
+/* ---------- وضع المستر: ورقة PDF بهوية MH ---------- */
+const sheetBtn = document.getElementById('btnSheet');
+
+function addSheetBubble(title, blob){
+  const wrap = document.createElement('div');
+  wrap.className = 'filecard bubble';
+  const name = document.createElement('div');
+  name.className = 'fname';
+  name.textContent = 'مذكرة MH: ' + title;
+  const acts = document.createElement('div');
+  acts.className = 'factions';
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = 'MH-' + title.slice(0, 40) + '.pdf';
+  link.textContent = 'نزّل الـPDF';
+  link.style.cssText = 'background:var(--card2);border:1px solid var(--line);color:var(--ivory);' +
+    'font-size:12.5px;padding:8px 12px;border-radius:10px;text-decoration:none';
+  const open = document.createElement('a');
+  open.href = url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'افتحه';
+  open.style.cssText = link.style.cssText;
+  acts.append(link, open);
+  wrap.append(name, acts);
+  addNodeRow(wrap);
+}
+
+async function runSheet(){
+  if (busy) return;
+  const topic = prompt('موضوع الورقة؟ (مثال: الحركة في بعد واحد — فيزياء ٣ ثانوي)');
+  if (!topic || !topic.trim()) return;
+  hideWelcome();
+  setBusy(true);
+  showTyping('بجهّز الورقة…');
+  try {
+    const res = await apiFetch('/api/study/sheet', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ topic: topic.trim(), kind: 'lesson' })
+    });
+    hideTyping();
+    if (!res.ok){
+      let detail = 'مش قادر أجهّز الورقة دلوقتي.';
+      try { const d = await res.json(); if (d && d.detail) detail = d.detail; } catch(e){}
+      addError(detail);
+      return;
+    }
+    addSheetBubble(topic.trim(), await res.blob());
+  } catch(e){
+    hideTyping();
+    addError('مش قادر أوصل للسيرفر دلوقتي. جرّب تاني.');
+  } finally {
+    setBusy(false);
+  }
+}
+
+sheetBtn.addEventListener('click', runSheet);
 
 /* ---------- conversations: the drawer, the thread, the new chat ---------- */
 function timeAgo(ms){
