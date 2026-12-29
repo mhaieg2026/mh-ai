@@ -43,6 +43,7 @@ FREE_LIMITS: dict[str, int] = {
     "file": 20,
     "grade": 40,       # تصحيح ورقة = قراية صورة + نداء تصحيح
     "send": 10,
+    "document": 15,    # a Word file or a deck; a draft spends one model call
 }
 
 
@@ -58,6 +59,7 @@ GLOBAL_LIMITS: dict[str, int] = {
     "file": 60,
     "grade": 120,
     "send": 50,
+    "document": 100,
 }
 
 
@@ -327,6 +329,7 @@ KIND_LABELS = {
     "grade": "التصحيحات",
     "video": "الفيديوهات",
     "send": "الرسايل",
+    "document": "المستندات",
 }
 
 

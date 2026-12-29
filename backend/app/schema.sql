@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
   id              TEXT NOT NULL PRIMARY KEY,
   user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
-  kind            TEXT NOT NULL,                  -- image | audio | video
+  kind            TEXT NOT NULL,                  -- image | audio | video | document
   mime            TEXT NOT NULL,
   filename        TEXT NOT NULL,
   byte_size       INTEGER NOT NULL DEFAULT 0,
