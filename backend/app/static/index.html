@@ -668,10 +668,15 @@ function addResultsBubble(data){
     item.className = 'item';
     const a = document.createElement('a');
     a.href = r.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = r.title;
-    if (r.source === 'wikipedia' || r.source === 'duckduckgo'){
+    /* Where a number comes from decides how much it can be trusted: the official
+       bank rate is labelled as official, a news number as a market price. */
+    const LABEL = { wikipedia:'ويكيبيديا', duckduckgo:'DuckDuckGo',
+                    cbe:'البنك المركزي — رسمي', news:'سعر سوق' };
+    if (LABEL[r.source]){
       const src = document.createElement('span');
       src.className = 'src';
-      src.textContent = r.source === 'wikipedia' ? 'ويكيبيديا' : 'DuckDuckGo';
+      src.textContent = LABEL[r.source];
+      if (r.source === 'cbe') src.style.color = 'var(--gold)';
       item.appendChild(src);
     }
     item.appendChild(a);

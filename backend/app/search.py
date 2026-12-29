@@ -551,6 +551,8 @@ async def web_search(query: str, limit: int = 8, lang: str | None = None) -> dic
         if official_items:
             answer = "؛ ".join(item["snippet"] for item in official_items[:2])
             answer += ". الأرقام دي رسمية من البنك المركزي المصري."
+            if any(item.get("source") == "news" for item in results):
+                answer += " وأي رقم تاني تحت من الأخبار ده سعر سوق، مش رسمي."
             if len(official_items) > 1:
                 answer += " (سعر صرف مباشر بين العملتين مش منشور رسميًا، فده سعر كل واحدة بالجنيه.)"
         elif missing:
