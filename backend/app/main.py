@@ -26,7 +26,7 @@ from .db import get_engine, get_session, init_db
 from sqlalchemy.orm import Session as OrmSession
 from .config import settings
 from . import conversations, personas
-from . import charts, media
+from . import charts, documents, media
 from .artifacts import public as artifact_public, save as save_artifact
 from .artifacts import router as artifacts_router
 from . import worker as task_worker
@@ -213,6 +213,9 @@ async def health():
             "images": True,
             "search": True,
             "video": bool(settings.github_token),
+            # Word and PowerPoint are built on the server itself: free wheels,
+            # no key, nothing to configure.
+            "documents": True,
             "whatsapp": bool(
                 settings.whatsapp_access_token and settings.whatsapp_phone_number_id
             ),
@@ -319,22 +322,34 @@ async def chat(
             db, user.id, conversations.make_title(text), chosen
         )
     conversations.add_message(db, conversation.id, "user", text)
-    # A picture, a voice or a short video asked for in words: made here, saved
-    # with this conversation, and drawn by the app from the artifact it gets
-    # back. Anything else is ordinary talk and goes to the model.
-    media_request = media.detect(text)
-    if media_request is not None:
-        reply, artifact = await media.handle(user.id, conversation.id, media_request, history)
+    # A picture, a voice, a short video, a Word document or a deck asked for in
+    # words: made here, saved with this conversation, and drawn by the app from
+    # the artifact it gets back. Anything else is ordinary talk and goes to the
+    # model. The document check comes first: "اعمل مستند فيه صورة" is a file,
+    # not a picture.
+    document_request = documents.detect(text)
+    media_request = None if document_request else media.detect(text)
+    if document_request is not None or media_request is not None:
+        if document_request is not None:
+            reply, artifact = await documents.handle(
+                user.id, conversation.id, document_request, history
+            )
+            provider = "document"
+        else:
+            reply, artifact = await media.handle(
+                user.id, conversation.id, media_request, history
+            )
+            provider = "media"
         conversations.add_message(
             db,
             conversation.id,
             "assistant",
             reply,
-            provider="media",
+            provider=provider,
             meta={"artifact": artifact} if artifact else None,
         )
         return {
-            "provider": "media",
+            "provider": provider,
             "reply": reply,
             "artifact": artifact,
             "conversation_id": conversation.id,
@@ -514,10 +529,12 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
                 payload.persona,
             )
         )
-        # A picture, a voice or a short video: made here and sent back in one
-        # piece, then kept with the thread like any other answer.
-        media_request = media.detect(text)
-        if media_request is not None:
+        # A picture, a voice, a short video, a Word document or a deck: made
+        # here and sent back in one piece, then kept with the thread like any
+        # other answer.
+        document_request = documents.detect(text)
+        media_request = None if document_request else media.detect(text)
+        if document_request is not None or media_request is not None:
             try:
                 turn = await turn_task
             except _TurnRefused as exc:
@@ -528,12 +545,20 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
                 yield _sse({"error": "مش قادر أجهّز الطلب دلوقتي. جرّب تاني."})
                 return
             try:
-                reply, artifact = await media.handle(
-                    user_id,
-                    turn["conversation_id"],
-                    media_request,
-                    browser_history or turn["history"],
-                )
+                if document_request is not None:
+                    reply, artifact = await documents.handle(
+                        user_id,
+                        turn["conversation_id"],
+                        document_request,
+                        browser_history or turn["history"],
+                    )
+                else:
+                    reply, artifact = await media.handle(
+                        user_id,
+                        turn["conversation_id"],
+                        media_request,
+                        browser_history or turn["history"],
+                    )
             except Exception as exc:
                 log.error("media turn failed: %s", exc)
                 yield _sse({"error": "معلش، مش قادر أطلع ده دلوقتي. جرّب تاني."})
@@ -543,7 +568,7 @@ async def chat_stream(payload: ChatStreamIn, authorization: str | None = Header(
                 turn["conversation_id"],
                 reply,
                 {"artifact": artifact} if artifact else None,
-                "media",
+                "document" if document_request is not None else "media",
             )
             yield _sse({"delta": reply})
             if artifact:

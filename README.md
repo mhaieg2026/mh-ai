@@ -14,6 +14,7 @@ Egyptian Arabic. It is live today on a free host, with a real model behind it.
 | Web search with sources (`/api/search`) | works (SearXNG + Wikipedia + DuckDuckGo) |
 | Short video 1080x1920 (`/api/video`) | works; render runs on GitHub Actions, needs `GITHUB_TOKEN` |
 | Charts: CSV / Excel / numbers -> analysis + PNG (`/api/chart`) | works, drawn on the server with matplotlib |
+| Word and PowerPoint from the chat (`/api/chat` -> artifact) | works; `.docx` / `.pptx` built on the server, Arabic right-to-left, kept in the conversation |
 | WhatsApp Cloud API webhook | code ready, **no Meta credentials yet** |
 | Accounts, database, memory, tasks, approvals | **not built yet** - this is Phase 1, see `docs/` |
 

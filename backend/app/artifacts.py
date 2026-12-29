@@ -1,4 +1,4 @@
-"""Every file the chat makes: a picture, a voice, a short video.
+"""Every file the chat makes: a picture, a voice, a short video, a document.
 
 Render Free has no disk — a file written next to the code is gone on the next
 deploy and after fifteen idle minutes — so the bytes live in the database row
@@ -48,9 +48,11 @@ _EXT = {
     "audio/mp4": ".m4a",
     "video/mp4": ".mp4",
     "video/webm": ".webm",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 }
 
-KIND_LABELS = {"image": "صورة", "audio": "صوت", "video": "فيديو"}
+KIND_LABELS = {"image": "صورة", "audio": "صوت", "video": "فيديو", "document": "مستند"}
 
 
 def _mime_only(mime: str) -> str:
@@ -127,7 +129,10 @@ def public(row: Artifact) -> dict[str, Any]:
         "download_url": f"/api/artifacts/{row.id}/file?download=1",
         "created_at": row.created_at,
     }
-    for key in ("title", "prompt", "width", "height", "duration_s", "source_url", "job_id"):
+    for key in (
+        "title", "prompt", "width", "height", "duration_s", "source_url", "job_id",
+        "format", "slides", "blocks", "source",
+    ):
         value = meta.get(key)
         if value not in (None, ""):
             out[key] = value

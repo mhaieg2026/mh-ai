@@ -144,7 +144,7 @@ class Artifact(Base):
     conversation_id: Mapped[str | None] = mapped_column(
         Text, ForeignKey("conversations.id", ondelete="SET NULL")
     )
-    kind: Mapped[str] = mapped_column(Text)                     # image | audio | video
+    kind: Mapped[str] = mapped_column(Text)                     # image | audio | video | document
     mime: Mapped[str] = mapped_column(Text)
     filename: Mapped[str] = mapped_column(Text)
     byte_size: Mapped[int] = mapped_column(Integer, server_default=text("0"))

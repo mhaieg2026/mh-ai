@@ -1193,7 +1193,9 @@ function addArtifactBubble(art){
     ? (art.prompt ? 'صورة: ' + art.prompt : 'الصورة جاهزة')
     : art.kind === 'audio'
       ? ('صوت' + (art.duration_s ? ' — ' + Math.round(art.duration_s) + ' ثانية' : ''))
-      : ('فيديو: ' + (art.title || art.prompt || ''));
+      : art.kind === 'document'
+        ? ((art.format === 'pptx' ? 'عرض: ' : 'مستند: ') + (art.title || art.filename || ''))
+        : ('فيديو: ' + (art.title || art.prompt || ''));
   wrap.appendChild(cap);
   const acts = document.createElement('div');
   acts.className = 'acts';
@@ -1234,6 +1236,27 @@ function addArtifactBubble(art){
         const audio = document.createElement('audio');
         audio.controls = true; audio.src = blob;
         holder.appendChild(audio);
+      } else if (art.kind === 'document'){
+        /* Word or PowerPoint: the phone opens it with its own app, so the card
+           is the title, what kind of file it is, and its size. The file name
+           with ".docx" in it is left out on purpose: in an Arabic line the
+           extension jumps to the front of the name. */
+        const card = document.createElement('div');
+        card.style.cssText = 'padding:6px 2px';
+        const name = document.createElement('div');
+        name.style.cssText = 'font-weight:600;color:var(--ivory);font-size:14px;line-height:1.6';
+        name.textContent = art.title || (art.filename || '').replace(/\.[a-z]+$/i, '');
+        const meta = document.createElement('div');
+        meta.className = 'cap';
+        meta.style.cssText = 'margin-top:2px';
+        const kb = Math.max(1, Math.round((art.bytes || 0) / 1024));
+        meta.textContent = (art.format === 'pptx' ? 'عرض بوربوينت' : 'ملف وورد')
+          + ' · ' + kb + ' ك.ب';
+        card.appendChild(name);
+        card.appendChild(meta);
+        holder.appendChild(card);
+        // The card already says what this is; the caption above would repeat it.
+        cap.style.display = 'none';
       } else {
         const video = document.createElement('video');
         video.controls = true; video.playsInline = true; video.src = blob;
@@ -1241,13 +1264,16 @@ function addArtifactBubble(art){
       }
       const dl = document.createElement('a');
       dl.href = blob; dl.download = art.filename || ('MH-' + art.kind);
-      dl.textContent = 'تحميل';
+      dl.textContent = art.kind === 'document' ? 'تحميل الملف' : 'تحميل';
       acts.appendChild(dl);
       const open = document.createElement('a');
       open.href = blob; open.target = '_blank'; open.rel = 'noopener';
-      open.textContent = art.kind === 'image' ? 'افتح الصورة' : 'افتح';
+      open.textContent = art.kind === 'image'
+        ? 'افتح الصورة'
+        : art.kind === 'document' ? 'افتح الملف' : 'افتح';
       acts.appendChild(open);
     } catch(e){
+      cap.style.display = '';
       cap.textContent = 'معلش، الملف مش راضي يتحمّل. افتح المحادثة تاني وجرّب.';
     }
   })();
