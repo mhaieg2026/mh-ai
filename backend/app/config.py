@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     whatsapp_app_secret: str = ""
 
     # --- AI provider ---
+    tick_key: str = ""                     # lets a free cron wake due schedules
     ai_provider: str = "gemini"            # <- the one-line switch
     ai_fallback_providers: str = "pollinations"  # comma separated, tried in order
     ai_model: str = ""                     # empty = the provider's default model

@@ -32,6 +32,7 @@ from .tasks_api import router as tasks_router
 from .conversations import router as conversations_router
 from .accounts import router as accounts_router
 from .study import router as study_router
+from .schedules import router as schedules_router
 from .video import router as video_router
 from .voice import NoSpeechError, VoiceError, synthesize, transcribe, tts_available
 from .whatsapp import extract_text_messages, send_text_message, verify_signature
@@ -109,6 +110,7 @@ app.include_router(tasks_router)
 app.include_router(conversations_router)
 app.include_router(accounts_router)
 app.include_router(study_router)
+app.include_router(schedules_router)
 
 GREETING = "أهلًا بك في MH AI Assistant ✨"
 

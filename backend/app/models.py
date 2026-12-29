@@ -14,6 +14,7 @@ from sqlalchemy import (
     JSON,
     REAL,
     BigInteger,
+    Boolean,
     ForeignKey,
     Index,
     Integer,
@@ -263,6 +264,24 @@ class AuditLog(Base):
 
 
 Index("idx_audit_user", AuditLog.user_id, AuditLog.created_at.desc())
+
+
+class Schedule(Base):
+    """A goal the user wants run later, once or on a repeat."""
+
+    __tablename__ = "schedules"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    goal: Mapped[str] = mapped_column(Text)
+    every_minutes: Mapped[int | None] = mapped_column(Integer)
+    next_run_at: Mapped[int] = mapped_column(EpochMs)
+    last_run_at: Mapped[int | None] = mapped_column(EpochMs)
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[int] = mapped_column(EpochMs)
+
+
+Index("idx_schedule_due", Schedule.enabled, Schedule.next_run_at)
 
 
 class UsageCounter(Base):

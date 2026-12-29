@@ -407,6 +407,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
         <span>مذكرة</span>
       </button>
+      <button class="tool" id="btnSchedule" type="button" title="مهمة تشتغل لوحدها بعد شوية أو كل فترة">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>جدول</span>
+      </button>
       <span class="kbd">إنتر يبعت · شيفت+إنتر سطر جديد</span>
       <button id="send" type="submit" aria-label="إرسال">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#15130D" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -1739,6 +1743,41 @@ async function runSheet(){
 }
 
 sheetBtn.addEventListener('click', runSheet);
+
+
+/* ---------- مهام تصحى لوحدها ---------- */
+const scheduleBtn = document.getElementById('btnSchedule');
+
+async function runSchedule(){
+  const goal = prompt('المهمة اللي تتشغل لوحدها؟');
+  if (!goal || !goal.trim()) return;
+  const every = prompt('كل كام دقيقة تتكرر؟ (سيبها فاضية لو مرة واحدة)', '');
+  const once = (every === null || every.trim() === '')
+    ? prompt('بعد كام دقيقة تشتغل؟', '10')
+    : null;
+  const body = { goal: goal.trim() };
+  if (every && every.trim()) body.every_minutes = parseInt(every.trim(), 10);
+  else body.in_minutes = parseInt((once || '10').trim(), 10);
+  if (!body.every_minutes && !body.in_minutes){ addError('محتاج أعرف المهمة تشتغل إمتى.'); return; }
+  const out = await postJSON('/api/schedules', body, 20000).catch(() => ({ ok:false }));
+  if (!out.ok){
+    addError((out.data && out.data.detail) || 'مش قادر أجدول المهمة دلوقتي.');
+    return;
+  }
+  addBubble('تمام، جدولت: ' + body.goal + ' — ' +
+    (body.every_minutes ? ('كل ' + body.every_minutes + ' دقيقة') : ('بعد ' + body.in_minutes + ' دقيقة')),
+    'bot', { raw: 'جدولة مهمة' });
+  tick();
+}
+
+async function tick(){
+  try { await apiFetch('/api/tick', { method: 'POST' }); } catch(e){}
+}
+
+if (scheduleBtn) scheduleBtn.addEventListener('click', runSchedule);
+/* While the app is open it is the clock: due tasks start within a minute. */
+setInterval(tick, 60000);
+setTimeout(tick, 4000);
 
 /* ---------- conversations: the drawer, the thread, the new chat ---------- */
 function timeAgo(ms){
