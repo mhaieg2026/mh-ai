@@ -136,11 +136,16 @@ class _WebShellState extends State<WebShell> {
       _phase = Phase.waking;
       _note = 'بصحّي السيرفر… أول فتحة ممكن تاخد لحد دقيقة.';
     });
-    for (var attempt = 1; attempt <= 3; attempt++) {
+    // The free server can take a minute to wake, and GitHub's keepalive can be
+    // late. So this keeps trying for as long as the user is on the waking
+    // screen instead of giving up after three attempts and looking broken.
+    var attempt = 0;
+    while (mounted && _phase == Phase.waking) {
+      attempt++;
       try {
         final response = await http
             .get(Uri.parse(kHealthUrl))
-            .timeout(const Duration(seconds: 80));
+            .timeout(const Duration(seconds: 30));
         if (response.statusCode == 200) {
           if (!mounted) return;
           setState(() {
@@ -155,10 +160,9 @@ class _WebShellState extends State<WebShell> {
         // A sleeping server closes the socket; that is what the retry is for.
       }
       if (!mounted) return;
-      setState(() => _note = 'بحاول تاني… (محاولة ${attempt + 1} من ٣)');
+      setState(() => _note = 'السيرفر لسه صاحي بالعافية… بحاول تاني (محاولة $attempt).');
       await Future<void>.delayed(const Duration(seconds: 3));
     }
-    _fail('مش قادر أوصل للسيرفر.');
   }
 
   /// A page that loads with nothing in it looks exactly like a broken app.
@@ -291,6 +295,16 @@ class _WebShellState extends State<WebShell> {
                         onPressed: _reload,
                         child: const Text('جرّب تاني'),
                       ),
+                    TextButton(
+                      onPressed: () => launchUrl(
+                        Uri.parse(kAppUrl),
+                        mode: LaunchMode.externalApplication,
+                      ),
+                      child: const Text(
+                        'افتح في المتصفح',
+                        style: TextStyle(color: kGold),
+                      ),
+                    ),
                   ],
                 ),
               ),
