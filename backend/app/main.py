@@ -36,7 +36,7 @@ from .images import router as images_router
 from .search import router as search_router
 from .tasks_api import router as tasks_router
 from .push_api import router as push_router
-from .whatsapp_bridge import router as whatsapp_bridge_router
+from .whatsapp_bridge import pair_page_router, router as whatsapp_bridge_router
 from .conversations import router as conversations_router
 from .personas import router as personas_router
 from .accounts import router as accounts_router
@@ -135,6 +135,7 @@ app.include_router(tasks_router)
 # Notifications: the push key, subscriptions, and a test send.
 app.include_router(push_router)
 app.include_router(whatsapp_bridge_router)
+app.include_router(pair_page_router)
 app.include_router(conversations_router)
 # الشخصيات: القايمة اللي المستخدم بيختار منها نبرة الرد.
 app.include_router(personas_router)

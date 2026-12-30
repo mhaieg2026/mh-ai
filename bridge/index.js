@@ -52,7 +52,7 @@ console.log = (...args) => {
   origLog(...args);
 };
 
-let state = { status: 'starting', qr: '', me: '', updated_at: Date.now() };
+let state = { status: 'starting', qr: '', me: '', pair_code: '', pair_at: 0, pair_phone: '', updated_at: Date.now() };
 let sock = null;
 let reconnects = [];
 let stopping = false;
@@ -164,7 +164,7 @@ function wireSocket(connection, { pairing = false } = {}) {
       everConnected = true;
       pairingActive = false;
       state.qr = '';
-      setState({ status: 'connected', me: connection.user?.id || '' });
+      setState({ status: 'connected', me: connection.user?.id || '', pair_code: '', pair_at: 0, pair_phone: '' });
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -309,7 +309,7 @@ async function startPairing(phone) {
   const at = Date.now();
   const code = await connection.requestPairingCode(phone);
   const registeredAfter = Boolean(connection.authState?.creds?.registered);
-  setState({ status: 'pairing' });
+  setState({ status: 'pairing', pair_code: code, pair_at: at, pair_phone: phone });
   return { code, phone, at, registered_before: registeredBefore, registered_after: registeredAfter };
 }
 
