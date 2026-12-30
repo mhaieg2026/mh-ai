@@ -137,26 +137,15 @@ async function forwardToApp(from, text, name) {
 }
 
 // ------------------------------------------------------------------- socket
-async function connect() {
-  await ensureTable();
-  const { creds, keys } = await readAuth();
-  const { state: authState, saveCreds: persistCreds } = makeAuthState({ creds, keys });
-  const { version } = await fetchLatestBaileysVersion();
-
-  sock = makeWASocket({
-    version,
-    auth: authState,
-    logger,
-    printQRInTerminal: false,
-    browser: ['MH AI', 'Chrome', '1.0.0'],
-    markOnlineOnConnect: false,
-  });
-
-  sock.ev.on('creds.update', persistCreds);
-
-  sock.ev.on('connection.update', async (update) => {
+function wireSocket(connection, { pairing = false } = {}) {
+  connection.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
+      if (pairing) {
+        // In pair mode the code, not the QR, is what the owner uses; a QR here
+        // would make the code look stale.
+        return;
+      }
       state.qr = qr;
       setState({ status: 'qr' });
     }
@@ -164,7 +153,7 @@ async function connect() {
       reconnects = [];
       everConnected = true;
       state.qr = '';
-      setState({ status: 'connected', me: sock.user?.id || '' });
+      setState({ status: 'connected', me: connection.user?.id || '' });
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -197,7 +186,7 @@ async function connect() {
     }
   });
 
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+  connection.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
     for (const message of messages) {
       if (message.key.fromMe) continue;
@@ -218,6 +207,52 @@ async function connect() {
       }
     }
   });
+}
+
+async function buildSocket({ pairing = false } = {}) {
+  await ensureTable();
+  const { creds, keys } = await readAuth();
+  const { state: authState, saveCreds: persistCreds } = makeAuthState({ creds, keys });
+  const { version } = await fetchLatestBaileysVersion();
+  const connection = makeWASocket({
+    version,
+    auth: authState,
+    logger,
+    printQRInTerminal: false,
+    browser: ['MH AI', 'Chrome', '1.0.0'],
+    markOnlineOnConnect: false,
+  });
+  connection.ev.on('creds.update', persistCreds);
+  wireSocket(connection, { pairing });
+  sock = connection;
+  return connection;
+}
+
+async function connect() {
+  await buildSocket();
+}
+
+/**
+ * A pairing code, on a socket that has never shown a QR.
+ *
+ * Baileys only accepts requestPairingCode before the first QR is emitted: on a
+ * socket that already produced one, WhatsApp answers "couldn't link device".
+ * So this clears the session, builds a socket in pair mode, and asks at once.
+ */
+async function startPairing(phone) {
+  await pool.query('DELETE FROM wa_auth');
+  everConnected = false;
+  reconnects = [];
+  try {
+    sock?.end(undefined);
+  } catch {}
+  const connection = await buildSocket({ pairing: true });
+  const registeredBefore = Boolean(connection.authState?.creds?.registered);
+  const at = Date.now();
+  const code = await connection.requestPairingCode(phone);
+  const registeredAfter = Boolean(connection.authState?.creds?.registered);
+  setState({ status: 'pairing' });
+  return { code, phone, at, registered_before: registeredBefore, registered_after: registeredAfter };
 }
 
 async function sendText(jid, text) {
@@ -275,15 +310,10 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(400).end('phone is required');
         return;
       }
-      if (!sock) {
-        await connect();
-      }
       try {
-        const code = await sock.requestPairingCode(phone);
-        state.pair_phone = phone;
-        setState({ status: state.status === 'connected' ? 'connected' : 'pairing' });
+        const out = await startPairing(phone);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code, phone }));
+        res.end(JSON.stringify(out));
       } catch (error) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: error.message }));
