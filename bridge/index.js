@@ -48,6 +48,7 @@ let sock = null;
 let reconnects = [];
 let stopping = false;
 let everConnected = false;
+let pairingActive = false;
 
 function setState(patch) {
   state = { ...state, ...patch, updated_at: Date.now() };
@@ -152,12 +153,16 @@ function wireSocket(connection, { pairing = false } = {}) {
     if (connection === 'open') {
       reconnects = [];
       everConnected = true;
+      pairingActive = false;
       state.qr = '';
       setState({ status: 'connected', me: connection.user?.id || '' });
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       if (stopping) return;
+      // While a pairing code is pending, the old socket closing must not spawn a
+      // normal socket: that one would show a QR and orphan the code.
+      if (pairingActive) return;
       if (code === DisconnectReason.loggedOut) {
         // The phone removed this device: pairing again needs a fresh QR, and a
         // reconnect loop would only hammer the account.
@@ -257,6 +262,7 @@ function waitForSocket(connection, timeoutMs = 25000) {
 }
 
 async function startPairing(phone) {
+  pairingActive = true;
   await pool.query('DELETE FROM wa_auth');
   everConnected = false;
   reconnects = [];
