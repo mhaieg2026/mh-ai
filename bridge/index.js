@@ -330,7 +330,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && req.url.startsWith('/status')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: state.status, me: state.me, has_qr: Boolean(state.qr), updated_at: state.updated_at }));
+      res.end(JSON.stringify({ status: state.status, me: state.me, has_qr: Boolean(state.qr), pair_code: state.pair_code || '', pair_at: state.pair_at || 0, pair_phone: state.pair_phone || '', updated_at: state.updated_at }));
       return;
     }
     if (req.method === 'GET' && req.url.startsWith('/logs')) {
