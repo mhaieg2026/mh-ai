@@ -4,7 +4,7 @@
   "type": "module",
   "description": "WhatsApp bridge for MH AI: pairs a real WhatsApp account over the multi-device protocol and forwards messages to the FastAPI app.",
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@whiskeysockets/baileys": "^7.3.1",
     "pg": "^8.11.5",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4"

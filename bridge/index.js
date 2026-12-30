@@ -218,7 +218,6 @@ async function buildSocket({ pairing = false } = {}) {
     version,
     auth: authState,
     logger,
-    printQRInTerminal: false,
     browser: ['MH AI', 'Chrome', '1.0.0'],
     markOnlineOnConnect: false,
   });
