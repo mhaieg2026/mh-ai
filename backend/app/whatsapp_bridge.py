@@ -184,12 +184,33 @@ def qr(_who: str = Depends(_caller)) -> Response:
     return Response(content=response.content, media_type="image/png")
 
 
+@router.post("/reset")
+def reset(_who: str = Depends(_caller)) -> dict[str, Any]:
+    """Throw the stored session away and start a clean pairing.
+
+    A rejected pairing leaves credentials that can never work again, so this is
+    the only way back to a scannable QR.
+    """
+    if not settings.whatsapp_bridge_key:
+        raise HTTPException(status_code=409, detail="الجسر مش متظبط على السيرفر.")
+    try:
+        response = httpx.post(_bridge() + "/reset", headers=_headers(), timeout=BRIDGE_TIMEOUT)
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="الجسر مش راد.") from error
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail="إعادة الضبط فشلت.")
+    return {"reset": True}
+
+
 @router.post("/pair")
-def pair(_who: str = Depends(_caller)) -> dict[str, Any]:
+def pair(
+    _who: str = Depends(_caller),
+    phone: str | None = None,
+) -> dict[str, Any]:
     """An eight-digit pairing code for the owner's number, instead of a QR picture."""
     if not settings.whatsapp_bridge_key:
         raise HTTPException(status_code=409, detail="الجسر مش متظبط على السيرفر.")
-    phone = (settings.whatsapp_pair_phone or "").replace("+", "").replace(" ", "")
+    phone = (phone or settings.whatsapp_pair_phone or "").replace("+", "").replace(" ", "")
     if not phone:
         raise HTTPException(status_code=409, detail="رقم الربط مش متظبط.")
     try:

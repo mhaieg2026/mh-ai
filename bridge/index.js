@@ -251,6 +251,21 @@ const server = http.createServer(async (req, res) => {
       res.end(png);
       return;
     }
+    if (req.method === 'POST' && req.url.startsWith('/reset')) {
+      // A rejected pairing leaves creds that can never work again; the only way
+      // back to a scannable QR is a clean session.
+      await pool.query('DELETE FROM wa_auth');
+      everConnected = false;
+      reconnects = [];
+      try {
+        sock?.end(undefined);
+      } catch {}
+      state = { status: 'starting', qr: '', me: '', updated_at: Date.now() };
+      setTimeout(() => connect().catch((error) => console.log('[wa] reset connect failed', error.message)), 800);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ reset: true }));
+      return;
+    }
     if (req.method === 'POST' && req.url.startsWith('/pair')) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -261,9 +276,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (!sock) {
-        res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'no socket yet' }));
-        return;
+        await connect();
       }
       try {
         const code = await sock.requestPairingCode(phone);
