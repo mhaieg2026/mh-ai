@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str = ""
     whatsapp_app_secret: str = ""
 
+    # --- WhatsApp bridge (unofficial multi-device pairing, see bridge/index.js) ---
+    whatsapp_bridge_key: str = ""          # shared secret between the sidecar and the app
+    whatsapp_bridge_url: str = "http://127.0.0.1:8099"
+
     # --- AI provider ---
     tick_key: str = ""                     # lets a free cron wake due schedules
     # The background worker: one thread inside this service claims queued tasks.
