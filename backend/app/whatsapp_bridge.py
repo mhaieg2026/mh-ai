@@ -25,15 +25,39 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
 from . import conversations, personas
-from .accounts import require_admin
+from .accounts import user_for_token
 from .ai import AIError, generate_reply
 from .config import settings
-from .db import get_session, new_id
+from .db import get_engine, get_session, new_id
 from .models import Conversation, User
 
 log = logging.getLogger("mh_ai.whatsapp")
 
 router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
+
+def _caller(
+    x_bridge_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> str:
+    """Either the deployment's own bridge key, or a signed-in admin.
+
+    The key lives only in the server's environment: it lets the owner's agent
+    fetch the QR and send the one test message without a browser session, and it
+    is never handed to anyone else.
+    """
+    key = settings.whatsapp_bridge_key or ""
+    if key and x_bridge_key and x_bridge_key == key:
+        return "bridge"
+    if authorization and authorization.lower().startswith("bearer "):
+        db = OrmSession(get_engine(), expire_on_commit=False)
+        try:
+            user = user_for_token(db, authorization.split(" ", 1)[1].strip())
+        finally:
+            db.close()
+        if user is not None and (user.role or "user") == "admin":
+            return "admin"
+    raise HTTPException(status_code=401, detail="مش مسموح.")
+
 
 BRIDGE_TIMEOUT = 25
 
@@ -131,7 +155,7 @@ async def inbound(
 
 
 @router.get("/status")
-def status(_admin: User = Depends(require_admin)) -> dict[str, Any]:
+def status(_who: str = Depends(_caller)) -> dict[str, Any]:
     """Whether the phone is paired, and whether a QR is waiting to be scanned."""
     if not settings.whatsapp_bridge_key:
         return {"enabled": False, "status": "off"}
@@ -144,7 +168,7 @@ def status(_admin: User = Depends(require_admin)) -> dict[str, Any]:
 
 
 @router.get("/qr")
-def qr(_admin: User = Depends(require_admin)) -> Response:
+def qr(_who: str = Depends(_caller)) -> Response:
     """The pairing QR as a picture, for the owner to scan from their phone."""
     if not settings.whatsapp_bridge_key:
         raise HTTPException(status_code=409, detail="الجسر مش متظبط على السيرفر.")
@@ -161,7 +185,7 @@ def qr(_admin: User = Depends(require_admin)) -> Response:
 
 
 @router.post("/send")
-def send(payload: SendIn, _admin: User = Depends(require_admin)) -> dict[str, Any]:
+def send(payload: SendIn, _who: str = Depends(_caller)) -> dict[str, Any]:
     """Send a message from the paired number. The owner asks for each one."""
     if not settings.whatsapp_bridge_key:
         raise HTTPException(status_code=409, detail="الجسر مش متظبط على السيرفر.")
