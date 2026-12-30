@@ -43,6 +43,15 @@ if (!DB_URL) {
 
 const pool = new pg.Pool({ connectionString: DB_URL, ssl: DB_URL.includes('neon.tech') ? { rejectUnauthorized: false } : undefined });
 
+const logRing = [];
+const origLog = console.log.bind(console);
+console.log = (...args) => {
+  const line = new Date().toISOString() + ' ' + args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+  logRing.push(line);
+  if (logRing.length > 400) logRing.shift();
+  origLog(...args);
+};
+
 let state = { status: 'starting', qr: '', me: '', updated_at: Date.now() };
 let sock = null;
 let reconnects = [];
@@ -162,7 +171,10 @@ function wireSocket(connection, { pairing = false } = {}) {
       if (stopping) return;
       // While a pairing code is pending, the old socket closing must not spawn a
       // normal socket: that one would show a QR and orphan the code.
-      if (pairingActive) return;
+      if (pairingActive) {
+        console.log('[wa] socket closed while pairing, code', String(code));
+        return;
+      }
       if (code === DisconnectReason.loggedOut) {
         // The phone removed this device: pairing again needs a fresh QR, and a
         // reconnect loop would only hammer the account.
@@ -175,7 +187,7 @@ function wireSocket(connection, { pairing = false } = {}) {
       // dead QR. The cap only guards a session that was actually connected.
       if (!everConnected) {
         setState({ status: 'reconnecting' });
-        setTimeout(() => connect().catch((error) => console.log('[wa] reconnect failed', error.message)), 1000);
+        scheduleConnect(1000);
         return;
       }
       const now = Date.now();
@@ -187,7 +199,7 @@ function wireSocket(connection, { pairing = false } = {}) {
       }
       reconnects.push(now);
       setState({ status: 'reconnecting' });
-      setTimeout(() => connect().catch((error) => console.log('[wa] reconnect failed', error.message)), 4000);
+      scheduleConnect(4000);
     }
   });
 
@@ -232,7 +244,23 @@ async function buildSocket({ pairing = false } = {}) {
   return connection;
 }
 
+let connectTimer = null;
+
+function scheduleConnect(delay, label = 'reconnect') {
+  // One pending socket at a time. Two sockets on the same session fight over the
+  // pairing reference and the code the owner is typing stops working.
+  if (connectTimer) return;
+  connectTimer = setTimeout(() => {
+    connectTimer = null;
+    connect().catch((error) => console.log('[wa] ' + label + ' failed', error.message));
+  }, delay);
+}
+
 async function connect() {
+  if (pairingActive) {
+    console.log('[wa] connect skipped: a pairing code is pending');
+    return;
+  }
   await buildSocket();
 }
 
@@ -262,6 +290,10 @@ function waitForSocket(connection, timeoutMs = 25000) {
 }
 
 async function startPairing(phone) {
+  if (connectTimer) {
+    clearTimeout(connectTimer);
+    connectTimer = null;
+  }
   pairingActive = true;
   await pool.query('DELETE FROM wa_auth');
   everConnected = false;
@@ -301,6 +333,11 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ status: state.status, me: state.me, has_qr: Boolean(state.qr), updated_at: state.updated_at }));
       return;
     }
+    if (req.method === 'GET' && req.url.startsWith('/logs')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ lines: logRing.slice(-200) }));
+      return;
+    }
     if (req.method === 'GET' && req.url.startsWith('/qr')) {
       if (!state.qr) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -322,7 +359,7 @@ const server = http.createServer(async (req, res) => {
         sock?.end(undefined);
       } catch {}
       state = { status: 'starting', qr: '', me: '', updated_at: Date.now() };
-      setTimeout(() => connect().catch((error) => console.log('[wa] reset connect failed', error.message)), 800);
+      scheduleConnect(800, 'reset connect');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ reset: true }));
       return;
@@ -351,7 +388,7 @@ const server = http.createServer(async (req, res) => {
       try {
         sock?.end(undefined);
       } catch {}
-      setTimeout(() => connect().catch((error) => console.log('[wa] restart failed', error.message)), 500);
+      scheduleConnect(500, 'restart');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ restarted: true }));
       return;
