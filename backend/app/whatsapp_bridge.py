@@ -184,6 +184,26 @@ def qr(_who: str = Depends(_caller)) -> Response:
     return Response(content=response.content, media_type="image/png")
 
 
+@router.post("/pair")
+def pair(_who: str = Depends(_caller)) -> dict[str, Any]:
+    """An eight-digit pairing code for the owner's number, instead of a QR picture."""
+    if not settings.whatsapp_bridge_key:
+        raise HTTPException(status_code=409, detail="الجسر مش متظبط على السيرفر.")
+    phone = (settings.whatsapp_pair_phone or "").replace("+", "").replace(" ", "")
+    if not phone:
+        raise HTTPException(status_code=409, detail="رقم الربط مش متظبط.")
+    try:
+        response = httpx.post(
+            _bridge() + "/pair", headers=_headers(), json={"phone": phone}, timeout=BRIDGE_TIMEOUT
+        )
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="الجسر مش راد.") from error
+    body = response.json() if response.content else {}
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail=body.get("error", "واتساب رفض الكود."))
+    return {"phone": phone, **body}
+
+
 @router.post("/send")
 def send(payload: SendIn, _who: str = Depends(_caller)) -> dict[str, Any]:
     """Send a message from the paired number. The owner asks for each one."""

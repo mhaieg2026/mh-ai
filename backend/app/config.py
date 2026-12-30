@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # --- WhatsApp bridge (unofficial multi-device pairing, see bridge/index.js) ---
     whatsapp_bridge_key: str = ""          # shared secret between the sidecar and the app
     whatsapp_bridge_url: str = "http://127.0.0.1:8099"
+    whatsapp_pair_phone: str = ""          # the number being paired, digits only
 
     # --- AI provider ---
     tick_key: str = ""                     # lets a free cron wake due schedules

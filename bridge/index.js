@@ -251,6 +251,32 @@ const server = http.createServer(async (req, res) => {
       res.end(png);
       return;
     }
+    if (req.method === 'POST' && req.url.startsWith('/pair')) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      const phone = String(body.phone || '').replace(/\D/g, '');
+      if (phone.length < 8) {
+        res.writeHead(400).end('phone is required');
+        return;
+      }
+      if (!sock) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'no socket yet' }));
+        return;
+      }
+      try {
+        const code = await sock.requestPairingCode(phone);
+        state.pair_phone = phone;
+        setState({ status: state.status === 'connected' ? 'connected' : 'pairing' });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code, phone }));
+      } catch (error) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: error.message }));
+      }
+      return;
+    }
     if (req.method === 'POST' && req.url.startsWith('/restart')) {
       reconnects = [];
       try {
