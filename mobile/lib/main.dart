@@ -61,6 +61,7 @@ class _WebShellState extends State<WebShell> {
   Phase _phase = Phase.waking;
   String _note = 'بصحّي السيرفر… أول فتحة ممكن تاخد لحد دقيقة.';
   int _attempt = 0;
+  bool _blankChecked = false;
   Timer? _watchdog;
 
   @override
@@ -80,14 +81,17 @@ class _WebShellState extends State<WebShell> {
             }
             _startWatchdog();
           },
-          onPageFinished: (_) {
+          onPageFinished: (_) async {
             _watchdog?.cancel();
             if (mounted) setState(() => _phase = Phase.ready);
+            await _checkNotBlank();
           },
           onWebResourceError: (error) {
             // Only a failed main-frame load is worth showing; a stray
             // sub-resource must not blank the page.
-            if (error.isForMainFrame ?? true) _fail('مش قادر أحمّل الصفحة.');
+            if (error.isForMainFrame ?? true) {
+              _fail('مش قادر أحمّل الصفحة (${error.errorType?.name ?? 'خطأ'}).');
+            }
           },
           onNavigationRequest: (request) {
             final uri = Uri.tryParse(request.url);
@@ -157,6 +161,25 @@ class _WebShellState extends State<WebShell> {
     _fail('مش قادر أوصل للسيرفر.');
   }
 
+  /// A page that loads with nothing in it looks exactly like a broken app.
+  /// Ask the page how much text it has; if the answer is "almost none", show
+  /// the retry screen instead of a blank white area.
+  Future<void> _checkNotBlank() async {
+    if (_blankChecked) return;
+    _blankChecked = true;
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    if (!mounted) return;
+    try {
+      final raw = await _controller.runJavaScriptReturningResult(
+        'document.body ? document.body.innerText.trim().length : 0',
+      );
+      final count = int.tryParse(raw.toString().replaceAll('"', '')) ?? 0;
+      if (count < 20) _fail('الصفحة فتحت فاضية.');
+    } catch (_) {
+      // If the page cannot answer, the normal screen is already showing.
+    }
+  }
+
   void _fail(String reason) {
     _watchdog?.cancel();
     if (mounted) {
@@ -169,6 +192,7 @@ class _WebShellState extends State<WebShell> {
 
   Future<void> _reload() async {
     _attempt++;
+    _blankChecked = false;
     setState(() => _phase = Phase.waking);
     await _boot();
   }
@@ -204,6 +228,17 @@ class _WebShellState extends State<WebShell> {
                     foregroundColor: kInk,
                   ),
                   child: const Text('جرّب تاني'),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: () => launchUrl(
+                    Uri.parse(kAppUrl),
+                    mode: LaunchMode.externalApplication,
+                  ),
+                  child: const Text(
+                    'افتح في المتصفح',
+                    style: TextStyle(color: kGold),
+                  ),
                 ),
               ],
             ),
