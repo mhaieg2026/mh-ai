@@ -239,6 +239,24 @@ async function connect() {
  * socket that already produced one, WhatsApp answers "couldn't link device".
  * So this clears the session, builds a socket in pair mode, and asks at once.
  */
+
+function waitForSocket(connection, timeoutMs = 25000) {
+  const ws = connection?.ws;
+  if (!ws) return Promise.reject(new Error('no websocket yet'));
+  if (ws.readyState === 1) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('websocket did not open in time')), timeoutMs);
+    ws.once('open', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    ws.once('error', (error) => {
+      clearTimeout(timer);
+      reject(new Error('websocket error: ' + (error?.message || 'unknown')));
+    });
+  });
+}
+
 async function startPairing(phone) {
   await pool.query('DELETE FROM wa_auth');
   everConnected = false;
@@ -247,6 +265,9 @@ async function startPairing(phone) {
     sock?.end(undefined);
   } catch {}
   const connection = await buildSocket({ pairing: true });
+  // requestPairingCode needs an open websocket; asking on a socket that is still
+  // connecting answers "Connection Closed" and burns the attempt.
+  await waitForSocket(connection);
   const registeredBefore = Boolean(connection.authState?.creds?.registered);
   const at = Date.now();
   const code = await connection.requestPairingCode(phone);
