@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
 from . import conversations, personas
-from .accounts import user_for_token
+from .auth import user_for_token
 from .ai import AIError, generate_reply
 from .config import settings
 from .db import get_engine, get_session, new_id
