@@ -7,7 +7,7 @@ WORKDIR /app
 # Node runs the WhatsApp bridge beside the API (bridge/index.js). It is a sidecar
 # process, not a dependency of the app: if it cannot start, the API still serves.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends nodejs npm ca-certificates \
+    && apt-get install -y --no-install-recommends nodejs npm ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt .
