@@ -47,6 +47,7 @@ let state = { status: 'starting', qr: '', me: '', updated_at: Date.now() };
 let sock = null;
 let reconnects = [];
 let stopping = false;
+let everConnected = false;
 
 function setState(patch) {
   state = { ...state, ...patch, updated_at: Date.now() };
@@ -161,6 +162,7 @@ async function connect() {
     }
     if (connection === 'open') {
       reconnects = [];
+      everConnected = true;
       state.qr = '';
       setState({ status: 'connected', me: sock.user?.id || '' });
     }
@@ -171,6 +173,15 @@ async function connect() {
         // The phone removed this device: pairing again needs a fresh QR, and a
         // reconnect loop would only hammer the account.
         setState({ status: 'logged_out', qr: '' });
+        return;
+      }
+      // Before the first pairing the socket closes every time a QR code times
+      // out. That is the normal pairing cycle, not a dropped session: counting
+      // it would stop the bridge after three minutes and leave the owner with a
+      // dead QR. The cap only guards a session that was actually connected.
+      if (!everConnected) {
+        setState({ status: 'reconnecting' });
+        setTimeout(() => connect().catch((error) => console.log('[wa] reconnect failed', error.message)), 1000);
         return;
       }
       const now = Date.now();
@@ -238,6 +249,16 @@ const server = http.createServer(async (req, res) => {
       const png = await QRCode.toBuffer(state.qr, { margin: 1, width: 512, color: { dark: '#0E0F12', light: '#FFFFFF' } });
       res.writeHead(200, { 'Content-Type': 'image/png' });
       res.end(png);
+      return;
+    }
+    if (req.method === 'POST' && req.url.startsWith('/restart')) {
+      reconnects = [];
+      try {
+        sock?.end(undefined);
+      } catch {}
+      setTimeout(() => connect().catch((error) => console.log('[wa] restart failed', error.message)), 500);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ restarted: true }));
       return;
     }
     if (req.method === 'POST' && req.url.startsWith('/send')) {
