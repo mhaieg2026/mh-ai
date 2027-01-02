@@ -2,10 +2,14 @@
 # next visitor then waits up to 50 seconds for it to wake.
 #
 # Mohamed's decision (29 Dec, after the app felt slow to open): keep it awake
-# around the clock, every 12 minutes. Render sleeps after 15 quiet minutes, so 12
-# leaves headroom. A 31-day month is 744 running hours against the free plan's
-# 750, so a heavy deploy month can hit the ceiling; if that happens the service
-# pauses until the next month.
+# around the clock. Since 2 Jan it pings every 5 minutes: GitHub's scheduler is
+# best-effort and can run several minutes late, and a 12-minute cadence plus a
+# 10-minute delay still let the server sleep. 5 minutes leaves real headroom
+# under Render's 15-minute idle timer.
+#
+# The cost is free-plan instance hours: a 31-day month is 744 running hours
+# against the plan's 750, so the workspace must run nothing else. GitHub Actions
+# minutes are unlimited here because the repository is public.
 #
 # Two things to know: GitHub can delay a scheduled run by a few minutes at busy
 # times, so an occasional sleep is still possible; and GitHub disables scheduled
@@ -14,7 +18,7 @@ name: Keep the free server awake
 
 on:
   schedule:
-    - cron: '*/12 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
