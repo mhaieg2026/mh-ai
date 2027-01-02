@@ -1,58 +1,52 @@
 # Render's free tier puts the server to sleep after 15 quiet minutes, and the
 # next visitor then waits up to 50 seconds for it to wake.
 #
-# Mohamed's decision (29 Dec, after the app felt slow to open): keep it awake
-# around the clock. Since 2 Jan it pings every 5 minutes: GitHub's scheduler is
-# best-effort and can run several minutes late, and a 12-minute cadence plus a
-# 10-minute delay still let the server sleep. 5 minutes leaves real headroom
-# under Render's 15-minute idle timer.
+# Mohamed's decision (29 Dec): keep it awake around the clock. The first version
+# asked GitHub to run this every 12 minutes and trusted the schedule - but
+# GitHub's scheduler is best-effort and was actually firing every 30-40 minutes
+# (runs at 09:13, 09:56, 10:26, 11:03 UTC), which is why the site kept sleeping.
 #
-# The cost is free-plan instance hours: a 31-day month is 744 running hours
-# against the plan's 750, so the workspace must run nothing else. GitHub Actions
-# minutes are unlimited here because the repository is public.
+# So the job now pings by itself, in a loop, instead of relying on how often the
+# schedule fires: one run covers almost six hours (GitHub's per-job ceiling) and
+# a newer run cancels the old one, so there is always exactly one loop pinging
+# every 5 minutes. The schedule is only the ignition.
 #
-# Two things to know: GitHub can delay a scheduled run by a few minutes at busy
-# times, so an occasional sleep is still possible; and GitHub disables scheduled
-# workflows in a repository that has had no activity for 60 days.
+# Cost: the workspace runs one free service, and a 31-day month is 744 running
+# hours against the free plan's 750. Actions minutes are free here because the
+# repository is public.
 name: Keep the free server awake
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: keepalive
+  cancel-in-progress: true
+
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 360
     steps:
-      - name: Ping /health
-        run: |
-          url=https://mh-ai-dd2a.onrender.com/health
-          for attempt in 1 2 3; do
-            code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 100 "$url" || true)
-            echo "attempt $attempt -> $code"
-            if [ "$code" = "200" ]; then
-              cat /tmp/health.json
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "the server did not answer in three tries"
-          exit 1
-
-      # Optional: start scheduled tasks that came due while nobody had the app
-      # open. Skipped silently until the MH_TICK_KEY secret exists.
-      - name: Start due tasks
+      - name: Ping /health every 5 minutes, and tick the task queue every 30
         env:
           MH_TICK_KEY: ${{ secrets.MH_TICK_KEY }}
         run: |
-          if [ -z "$MH_TICK_KEY" ]; then
-            echo "no MH_TICK_KEY secret set - skipping the tick"
-            exit 0
-          fi
-          curl -sS --max-time 60 -X POST -H "X-Tick-Key: $MH_TICK_KEY" \
-            https://mh-ai-dd2a.onrender.com/api/tick || true
+          url=https://mh-ai-dd2a.onrender.com
+          end=$((SECONDS + 20700))
+          round=0
+          while [ $SECONDS -lt $end ]; do
+            round=$((round + 1))
+            code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 100 "$url/health" || true)
+            echo "$(date -u +%H:%M:%S) round $round health -> $code"
+            if [ $((round % 6)) -eq 0 ] && [ -n "$MH_TICK_KEY" ]; then
+              curl -sS --max-time 60 -X POST -H "X-Tick-Key: $MH_TICK_KEY" "$url/api/tick" > /dev/null || true
+              echo "$(date -u +%H:%M:%S) ticked the task queue"
+            fi
+            sleep 300
+          done
