@@ -1,19 +1,22 @@
 # Render's free tier puts the server to sleep after 15 quiet minutes, and the
 # next visitor then waits up to 50 seconds for it to wake.
 #
-# Mohamed's decision (29 Dec): keep it awake around the clock. The first version
-# asked GitHub to run this every 12 minutes and trusted the schedule, but GitHub
-# is best-effort with scheduled runs and was actually firing every 30-40 minutes
+# Mohamed's decision (29 Dec): keep it awake while he might use it. The first
+# version asked GitHub to run every 12 minutes and trusted the schedule, but
+# GitHub is best-effort with scheduled runs and was firing every 30-40 minutes
 # (09:13, 09:56, 10:26, 11:03 UTC), which is why the site kept sleeping.
 #
 # So the job pings in a loop instead of trusting the schedule: one run covers
 # almost six hours (GitHub's per-job ceiling) and a newer run cancels the older
-# one, so exactly one loop is always pinging every 5 minutes. The schedule is
-# only the ignition.
+# one, so exactly one loop is always running. The schedule is only the ignition.
 #
-# Cost: the workspace runs one free service, and a 31-day month is 744 running
-# hours against the free plan's 750. Actions minutes are free here because the
-# repository is public.
+# Quiet hours (2 Jan, Mohamed's decision): ping only between 08:00 and 02:00
+# Cairo time, 18 hours a day. 18 x 31 = 558 running hours a month against the
+# free plan's 750, which leaves about 190 hours of headroom instead of the six
+# that running 24/7 would leave. Outside those hours the server is left to
+# sleep, and the app shows its "waking the server" screen if he opens it then.
+#
+# Actions minutes are free here because the repository is public.
 name: Keep the free server awake
 
 on:
@@ -33,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: Ping /health every 5 minutes, and tick the task queue every 30
+      - name: Ping /health every 5 minutes between 08:00 and 02:00 Cairo
         env:
           MH_TICK_KEY: ${{ secrets.MH_TICK_KEY }}
         run: |
@@ -41,6 +44,12 @@ jobs:
           end=$((SECONDS + 20700))
           round=0
           while [ $SECONDS -lt $end ]; do
+            hour=$((10#$(TZ=Africa/Cairo date +%H)))
+            if [ "$hour" -ge 2 ] && [ "$hour" -lt 8 ]; then
+              echo "$(date -u +%H:%M:%S) quiet hours in Cairo ($hour:xx) - letting the server sleep"
+              sleep 300
+              continue
+            fi
             round=$((round + 1))
             code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 100 "$url/health" || true)
             echo "$(date -u +%H:%M:%S) round $round health -> $code"
