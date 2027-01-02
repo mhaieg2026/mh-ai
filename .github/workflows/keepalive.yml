@@ -2,14 +2,14 @@
 # next visitor then waits up to 50 seconds for it to wake.
 #
 # Mohamed's decision (29 Dec): keep it awake around the clock. The first version
-# asked GitHub to run this every 12 minutes and trusted the schedule - but
-# GitHub's scheduler is best-effort and was actually firing every 30-40 minutes
-# (runs at 09:13, 09:56, 10:26, 11:03 UTC), which is why the site kept sleeping.
+# asked GitHub to run this every 12 minutes and trusted the schedule, but GitHub
+# is best-effort with scheduled runs and was actually firing every 30-40 minutes
+# (09:13, 09:56, 10:26, 11:03 UTC), which is why the site kept sleeping.
 #
-# So the job now pings by itself, in a loop, instead of relying on how often the
-# schedule fires: one run covers almost six hours (GitHub's per-job ceiling) and
-# a newer run cancels the old one, so there is always exactly one loop pinging
-# every 5 minutes. The schedule is only the ignition.
+# So the job pings in a loop instead of trusting the schedule: one run covers
+# almost six hours (GitHub's per-job ceiling) and a newer run cancels the older
+# one, so exactly one loop is always pinging every 5 minutes. The schedule is
+# only the ignition.
 #
 # Cost: the workspace runs one free service, and a 31-day month is 744 running
 # hours against the free plan's 750. Actions minutes are free here because the
